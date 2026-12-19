@@ -1,0 +1,860 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import {
+  Activity,
+  CreditCard,
+  Dice5,
+  EyeOff,
+  FileText,
+  Folder as FolderIcon,
+  FolderPlus,
+  KeyRound,
+  Layers,
+  Lock,
+  Minus,
+  Plus,
+  Search,
+  Settings,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+  Star,
+  Trash2,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { api } from "./api";
+import { GeneratorView } from "./components/GeneratorView";
+import { HealthAuditView } from "./components/HealthAuditView";
+import { ItemInspector } from "./components/ItemInspector";
+import { SettingsView } from "./components/SettingsView";
+import { SetupWizard } from "./components/SetupWizard";
+import { UnlockScreen } from "./components/UnlockScreen";
+import type { Folder, ItemData, VaultItem, VaultStatusDto } from "./types";
+
+type NavSection =
+  | { kind: "all" }
+  | { kind: "favorites" }
+  | { kind: "type"; itemType: ItemData["type"] }
+  | { kind: "folder"; folderId: string }
+  | { kind: "trash" }
+  | { kind: "audit" }
+  | { kind: "generator" }
+  | { kind: "settings" };
+
+interface ToastMsg {
+  id: number;
+  text: string;
+  tone: "info" | "error";
+}
+
+function makeBlankItem(type: ItemData["type"], folderId: string | null): VaultItem {
+  const now = new Date().toISOString();
+  let data: ItemData;
+  switch (type) {
+    case "login":
+      data = {
+        type: "login",
+        username: "",
+        password: "",
+        urls: [],
+        totp_secret: null,
+        notes: "",
+        custom_fields: [],
+        password_history: [],
+        password_updated_at: now,
+      };
+      break;
+    case "card":
+      data = {
+        type: "card",
+        cardholder: "",
+        number: "",
+        expiry_month: "",
+        expiry_year: "",
+        cvv: "",
+        pin: "",
+        brand: "",
+        notes: "",
+      };
+      break;
+    case "secure_note":
+      data = { type: "secure_note", content: "" };
+      break;
+    case "recovery_key":
+      data = {
+        type: "recovery_key",
+        key_type: "SSH Private Key",
+        identifier: "",
+        secret_value: "",
+        passphrase: "",
+        notes: "",
+      };
+      break;
+  }
+  return {
+    id: "",
+    title: "",
+    favorite: false,
+    folder_id: folderId,
+    tags: [],
+    data,
+    created_at: now,
+    updated_at: now,
+    deleted_at: null,
+  };
+}
+
+export default function App() {
+  const [status, setStatus] = useState<VaultStatusDto | null>(null);
+  const [items, setItems] = useState<VaultItem[]>([]);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [nav, setNav] = useState<NavSection>({ kind: "all" });
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draftNewItem, setDraftNewItem] = useState<VaultItem | null>(null);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [toast, setToast] = useState<ToastMsg | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((text: string, tone: "info" | "error" = "info") => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ id: Date.now(), text, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 3800);
+  }, []);
+
+  const wipeUiSecrets = useCallback(() => {
+    setItems([]);
+    setFolders([]);
+    setSelectedId(null);
+    setDraftNewItem(null);
+    setSearch("");
+    setNewMenuOpen(false);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    const st = await api.getVaultStatus();
+    setStatus(st);
+    if (st.state === "unlocked") {
+      const [loadedItems, loadedFolders] = await Promise.all([
+        api.getItems(),
+        api.getFolders(),
+      ]);
+      setItems(loadedItems);
+      setFolders(loadedFolders);
+    } else {
+      wipeUiSecrets();
+    }
+  }, [wipeUiSecrets]);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  // Listen for Rust auto-lock & global hotkey summon events
+  useEffect(() => {
+    const unlistenLockPromise = listen<string>("vault-locked", (event) => {
+      wipeUiSecrets();
+      void api.getVaultStatus().then(setStatus);
+      const reason = event.payload;
+      if (reason === "idle_timeout") {
+        showToast("Vault auto-locked after idle timeout");
+      } else if (reason === "windows_session_lock") {
+        showToast("Vault auto-locked on Windows session lock");
+      } else if (reason === "windows_power_suspend") {
+        showToast("Vault auto-locked on system sleep/hibernate");
+      }
+    });
+
+    const unlistenSummonPromise = listen("summon-search", () => {
+      setNav((prev) =>
+        prev.kind === "audit" || prev.kind === "generator" || prev.kind === "settings"
+          ? { kind: "all" }
+          : prev,
+      );
+      window.setTimeout(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }, 50);
+    });
+
+    return () => {
+      void unlistenLockPromise.then((fn) => fn());
+      void unlistenSummonPromise.then((fn) => fn());
+    };
+  }, [wipeUiSecrets, showToast]);
+
+  // Global in-app keyboard shortcuts: Ctrl+K (search), Ctrl+L (quick lock)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (status?.state === "unlocked") {
+          setNav((prev) =>
+            prev.kind === "audit" || prev.kind === "generator" || prev.kind === "settings"
+              ? { kind: "all" }
+              : prev,
+          );
+          window.setTimeout(() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          }, 20);
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        if (status?.state === "unlocked" || status?.state === "pending_totp") {
+          void api.lockVault().then(() => {
+            wipeUiSecrets();
+            return api.getVaultStatus().then(setStatus);
+          });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [status?.state, wipeUiSecrets]);
+
+  const handleProtectedCopy = useCallback(
+    async (secret: string, label: string) => {
+      try {
+        const secs = await api.copySecret(secret);
+        showToast(`Copied ${label} (hidden from Win+V, clears in ${secs}s)`);
+      } catch (e) {
+        showToast(String(e), "error");
+      }
+    },
+    [showToast],
+  );
+
+  const handleLockNow = async () => {
+    await api.lockVault();
+    wipeUiSecrets();
+    setStatus(await api.getVaultStatus());
+    showToast("Vault locked and memory zeroized");
+  };
+
+  const activeItems = useMemo(
+    () => items.filter((i) => i.deleted_at === null),
+    [items],
+  );
+  const trashedItems = useMemo(
+    () => items.filter((i) => i.deleted_at !== null),
+    [items],
+  );
+
+  const filteredItems = useMemo(() => {
+    const base = nav.kind === "trash" ? trashedItems : activeItems;
+    const byNav = base.filter((it) => {
+      switch (nav.kind) {
+        case "all":
+        case "trash":
+          return true;
+        case "favorites":
+          return it.favorite;
+        case "type":
+          return it.data.type === nav.itemType;
+        case "folder":
+          return it.folder_id === nav.folderId;
+        default:
+          return true;
+      }
+    });
+
+    const q = search.trim().toLowerCase();
+    if (!q) {
+      return [...byNav].sort((a, b) => {
+        if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+        return a.title.localeCompare(b.title);
+      });
+    }
+
+    return byNav.filter((it) => {
+      if (it.title.toLowerCase().includes(q)) return true;
+      if (it.tags.some((t) => t.toLowerCase().includes(q))) return true;
+      if (it.data.type === "login") {
+        if (it.data.username.toLowerCase().includes(q)) return true;
+        if (it.data.urls.some((u) => u.toLowerCase().includes(q))) return true;
+      } else if (it.data.type === "card") {
+        if (it.data.cardholder.toLowerCase().includes(q)) return true;
+        if (it.data.brand.toLowerCase().includes(q)) return true;
+      } else if (it.data.type === "recovery_key") {
+        if (it.data.identifier.toLowerCase().includes(q)) return true;
+        if (it.data.key_type.toLowerCase().includes(q)) return true;
+      }
+      return false;
+    });
+  }, [activeItems, trashedItems, nav, search]);
+
+  const selectedItem = useMemo(() => {
+    if (draftNewItem) return draftNewItem;
+    if (!selectedId) return null;
+    return items.find((i) => i.id === selectedId) ?? null;
+  }, [draftNewItem, items, selectedId]);
+
+  const handleSaveItem = async (item: VaultItem) => {
+    const saved = await api.upsertItem(item);
+    setDraftNewItem(null);
+    await refreshAll();
+    setSelectedId(saved.id);
+    showToast(`Saved "${saved.title}"`);
+  };
+
+  const handleCreateFolder = async () => {
+    const name = newFolderName.trim();
+    if (!name) return;
+    const f = await api.createFolder(name);
+    setNewFolderName("");
+    setAddingFolder(false);
+    await refreshAll();
+    setNav({ kind: "folder", folderId: f.id });
+    showToast(`Folder "${f.name}" created`);
+  };
+
+  if (!status) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-zinc-950 text-zinc-400 text-sm">
+        Initializing IronVault…
+      </div>
+    );
+  }
+
+  const screenShieldOn = status.settings?.screen_shield_enabled ?? true;
+  const isVaultToolView =
+    nav.kind === "audit" || nav.kind === "generator" || nav.kind === "settings";
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+      {/* Top Security Status Bar */}
+      <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-800/90 bg-zinc-950 px-4">
+        <div className="flex items-center gap-2.5">
+          <Shield className="h-4 w-4 text-cyan-400" />
+          <span className="text-sm font-semibold tracking-tight text-zinc-100">
+            IronVault
+          </span>
+          <span className="text-zinc-700">|</span>
+
+          {/* Security Status Badges */}
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+            <WifiOff className="h-3 w-3" />
+            Offline Mode
+          </span>
+
+          {status.vault_exists && (
+            <button
+              type="button"
+              onClick={() => status.state === "unlocked" && setNav({ kind: "settings" })}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                status.totp_required
+                  ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-300"
+                  : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+              } ${status.state === "unlocked" ? "cursor-pointer" : "cursor-default"}`}
+              title={
+                status.totp_required
+                  ? "Google Authenticator 2FA is active"
+                  : "Enable Google Authenticator 2FA in Settings"
+              }
+            >
+              <Smartphone className="h-3 w-3" />
+              {status.totp_required ? "2FA Active" : "2FA Off"}
+            </button>
+          )}
+
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+              screenShieldOn
+                ? "border-indigo-500/30 bg-indigo-500/10 text-indigo-300"
+                : "border-amber-500/40 bg-amber-500/10 text-amber-300"
+            }`}
+          >
+            {screenShieldOn ? (
+              <EyeOff className="h-3 w-3" />
+            ) : (
+              <ShieldAlert className="h-3 w-3" />
+            )}
+            {screenShieldOn ? "Screen Shield On" : "Screen Shield Off"}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void api.minimizeToTray()}
+            className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            title="Hide to Windows System Tray"
+          >
+            <Minus className="h-3 w-3" />
+            Tray
+          </button>
+
+          {status.state !== "locked" && (
+            <button
+              type="button"
+              onClick={() => void handleLockNow()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
+              title="Lock Vault Now (Ctrl+L)"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Lock
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 min-h-0 overflow-hidden">
+        {!status.vault_exists ? (
+          <SetupWizard
+            status={status}
+            onVaultReady={() => {
+              void refreshAll();
+            }}
+            onToast={showToast}
+          />
+        ) : status.state !== "unlocked" ? (
+          <UnlockScreen
+            status={status}
+            onStatusChanged={refreshAll}
+            onToast={showToast}
+          />
+        ) : (
+          <div className="flex h-full w-full">
+            {/* Pane 1: Compact Left Navigation Rail */}
+            <aside className="flex w-56 shrink-0 flex-col border-r border-zinc-800/90 bg-zinc-950/90 p-3 overflow-y-auto">
+              <div className="space-y-0.5">
+                <NavButton
+                  active={nav.kind === "all"}
+                  onClick={() => setNav({ kind: "all" })}
+                  icon={<Layers className="h-4 w-4" />}
+                  label="All Items"
+                  badge={activeItems.length}
+                />
+                <NavButton
+                  active={nav.kind === "favorites"}
+                  onClick={() => setNav({ kind: "favorites" })}
+                  icon={<Star className="h-4 w-4 text-amber-400" />}
+                  label="Favorites"
+                  badge={activeItems.filter((i) => i.favorite).length}
+                />
+              </div>
+
+              <div className="mt-4 mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Types
+              </div>
+              <div className="space-y-0.5">
+                <NavButton
+                  active={nav.kind === "type" && nav.itemType === "login"}
+                  onClick={() => setNav({ kind: "type", itemType: "login" })}
+                  icon={<KeyRound className="h-4 w-4 text-cyan-400" />}
+                  label="Logins"
+                  badge={activeItems.filter((i) => i.data.type === "login").length}
+                />
+                <NavButton
+                  active={nav.kind === "type" && nav.itemType === "card"}
+                  onClick={() => setNav({ kind: "type", itemType: "card" })}
+                  icon={<CreditCard className="h-4 w-4 text-emerald-400" />}
+                  label="Cards"
+                  badge={activeItems.filter((i) => i.data.type === "card").length}
+                />
+                <NavButton
+                  active={nav.kind === "type" && nav.itemType === "secure_note"}
+                  onClick={() => setNav({ kind: "type", itemType: "secure_note" })}
+                  icon={<FileText className="h-4 w-4 text-violet-400" />}
+                  label="Secure Notes"
+                  badge={activeItems.filter((i) => i.data.type === "secure_note").length}
+                />
+                <NavButton
+                  active={nav.kind === "type" && nav.itemType === "recovery_key"}
+                  onClick={() => setNav({ kind: "type", itemType: "recovery_key" })}
+                  icon={<Shield className="h-4 w-4 text-amber-400" />}
+                  label="Keys & Seeds"
+                  badge={activeItems.filter((i) => i.data.type === "recovery_key").length}
+                />
+              </div>
+
+              <div className="mt-4 mb-1 flex items-center justify-between px-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Folders
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddingFolder((v) => !v)}
+                  className="text-zinc-500 hover:text-cyan-400 cursor-pointer"
+                  title="New Folder"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {addingFolder && (
+                <div className="mb-2 flex gap-1 px-1">
+                  <input
+                    type="text"
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleCreateFolder();
+                      if (e.key === "Escape") setAddingFolder(false);
+                    }}
+                    placeholder="Folder name…"
+                    autoFocus
+                    className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateFolder()}
+                    className="rounded bg-cyan-500 px-2 text-xs font-semibold text-zinc-950 cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-0.5">
+                {folders.map((f) => (
+                  <div key={f.id} className="group flex items-center">
+                    <div className="flex-1 min-w-0">
+                      <NavButton
+                        active={nav.kind === "folder" && nav.folderId === f.id}
+                        onClick={() => setNav({ kind: "folder", folderId: f.id })}
+                        icon={<FolderIcon className="h-3.5 w-3.5 text-zinc-400" />}
+                        label={f.name}
+                        badge={activeItems.filter((i) => i.folder_id === f.id).length}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteFolder(f.id);
+                        if (nav.kind === "folder" && nav.folderId === f.id) {
+                          setNav({ kind: "all" });
+                        }
+                        await refreshAll();
+                      }}
+                      className="hidden group-hover:block p-1 text-zinc-600 hover:text-red-400 cursor-pointer"
+                      title="Delete Folder"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-auto pt-4 border-t border-zinc-800/80 space-y-0.5">
+                <NavButton
+                  active={nav.kind === "audit"}
+                  onClick={() => setNav({ kind: "audit" })}
+                  icon={<Activity className="h-4 w-4 text-emerald-400" />}
+                  label="Vault Health Audit"
+                />
+                <NavButton
+                  active={nav.kind === "generator"}
+                  onClick={() => setNav({ kind: "generator" })}
+                  icon={<Dice5 className="h-4 w-4 text-cyan-400" />}
+                  label="Password Generator"
+                />
+                <NavButton
+                  active={nav.kind === "trash"}
+                  onClick={() => setNav({ kind: "trash" })}
+                  icon={<Trash2 className="h-4 w-4 text-zinc-400" />}
+                  label="Trash"
+                  badge={trashedItems.length}
+                />
+                <NavButton
+                  active={nav.kind === "settings"}
+                  onClick={() => setNav({ kind: "settings" })}
+                  icon={<Settings className="h-4 w-4 text-zinc-400" />}
+                  label="Settings"
+                />
+                <div className="pt-2.5 px-2 text-[10px] leading-relaxed text-zinc-500">
+                  <div className="font-medium text-zinc-400">IronVault v1.0.0</div>
+                  <div>Made by Muhammad Aneeq Khan</div>
+                </div>
+              </div>
+            </aside>
+
+            {/* Pane 2 & 3: Either Full-Pane Tool View OR Searchable List + Inspector */}
+            {isVaultToolView ? (
+              <div className="flex-1 min-w-0">
+                {nav.kind === "generator" && (
+                  <GeneratorView onCopy={handleProtectedCopy} />
+                )}
+                {nav.kind === "audit" && (
+                  <HealthAuditView
+                    onSelectItem={(itemId) => {
+                      setDraftNewItem(null);
+                      setSelectedId(itemId);
+                      setNav({ kind: "all" });
+                    }}
+                  />
+                )}
+                {nav.kind === "settings" && (
+                  <SettingsView
+                    status={status}
+                    onRefreshAll={refreshAll}
+                    onCopy={handleProtectedCopy}
+                    onToast={showToast}
+                  />
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Pane 2: Searchable Item List */}
+                <section className="flex w-80 shrink-0 flex-col border-r border-zinc-800/90 bg-zinc-950">
+                  <div className="flex items-center gap-2 border-b border-zinc-800/90 p-3">
+                    <div className="relative flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="Search vault… (Ctrl+K)"
+                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pl-8 pr-7 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-500 focus:outline-none"
+                      />
+                      {search && (
+                        <button
+                          type="button"
+                          onClick={() => setSearch("")}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    {nav.kind === "trash" ? (
+                      trashedItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const n = await api.emptyTrash();
+                            setSelectedId(null);
+                            await refreshAll();
+                            showToast(`Permanently purged ${n} item(s)`);
+                          }}
+                          className="shrink-0 rounded-lg border border-red-900 bg-red-950/60 px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/60 cursor-pointer"
+                        >
+                          Empty
+                        </button>
+                      )
+                    ) : (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setNewMenuOpen((o) => !o)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-2.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          New
+                        </button>
+                        {newMenuOpen && (
+                          <div className="absolute right-0 top-9 z-30 w-44 rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl">
+                            {(
+                              [
+                                ["login", "Login", KeyRound, "text-cyan-400"],
+                                ["card", "Credit / Debit Card", CreditCard, "text-emerald-400"],
+                                ["secure_note", "Secure Note", FileText, "text-violet-400"],
+                                ["recovery_key", "Recovery / SSH Key", Shield, "text-amber-400"],
+                              ] as const
+                            ).map(([t, label, Icon, color]) => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => {
+                                  const fid = nav.kind === "folder" ? nav.folderId : null;
+                                  setDraftNewItem(makeBlankItem(t, fid));
+                                  setSelectedId(null);
+                                  setNewMenuOpen(false);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                              >
+                                <Icon className={`h-3.5 w-3.5 ${color}`} />
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-2 space-y-1">
+                    {filteredItems.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-zinc-500">
+                        {nav.kind === "trash"
+                          ? "Trash is empty"
+                          : search
+                            ? "No matching items"
+                            : "No items yet — click + New"}
+                      </div>
+                    ) : (
+                      filteredItems.map((it) => {
+                        const isSelected = !draftNewItem && selectedId === it.id;
+                        const subtitle =
+                          it.data.type === "login"
+                            ? it.data.username || it.data.urls[0] || "Login"
+                            : it.data.type === "card"
+                              ? `${it.data.brand || "Card"} •••• ${it.data.number.slice(-4)}`
+                              : it.data.type === "recovery_key"
+                                ? it.data.key_type
+                                : "Secure Note";
+                        const hasTotp =
+                          it.data.type === "login" && !!it.data.totp_secret;
+
+                        return (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => {
+                              setDraftNewItem(null);
+                              setSelectedId(it.id);
+                            }}
+                            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                              isSelected
+                                ? "bg-zinc-800/90 border border-cyan-500/40"
+                                : "border border-transparent hover:bg-zinc-900"
+                            }`}
+                          >
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900">
+                              {it.data.type === "login" && (
+                                <KeyRound className="h-4 w-4 text-cyan-400" />
+                              )}
+                              {it.data.type === "card" && (
+                                <CreditCard className="h-4 w-4 text-emerald-400" />
+                              )}
+                              {it.data.type === "secure_note" && (
+                                <FileText className="h-4 w-4 text-violet-400" />
+                              )}
+                              {it.data.type === "recovery_key" && (
+                                <Shield className="h-4 w-4 text-amber-400" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-medium text-zinc-100">
+                                  {it.title}
+                                </span>
+                                {it.favorite && (
+                                  <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
+                                )}
+                                {hasTotp && (
+                                  <ShieldCheck
+                                    className="h-3 w-3 shrink-0 text-cyan-400"
+                                    aria-label="2FA TOTP Enabled"
+                                  />
+                                )}
+                              </div>
+                              <div className="truncate font-mono text-[11px] text-zinc-500">
+                                {subtitle}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+
+                {/* Pane 3: Clean Detail / Edit Inspector */}
+                <section className="flex-1 min-w-0">
+                  <ItemInspector
+                    item={selectedItem}
+                    folders={folders}
+                    startInEdit={!!draftNewItem}
+                    onSave={handleSaveItem}
+                    onCancelNew={() => setDraftNewItem(null)}
+                    onToggleFavorite={async (id) => {
+                      await api.toggleFavorite(id);
+                      await refreshAll();
+                    }}
+                    onSoftDelete={async (id) => {
+                      await api.softDeleteItem(id);
+                      setSelectedId(null);
+                      await refreshAll();
+                      showToast("Moved item to Trash (30-day retention)");
+                    }}
+                    onRestore={async (id) => {
+                      await api.restoreItem(id);
+                      await refreshAll();
+                      showToast("Item restored from Trash");
+                    }}
+                    onPurge={async (id) => {
+                      await api.purgeItem(id);
+                      setSelectedId(null);
+                      await refreshAll();
+                      showToast("Item permanently purged");
+                    }}
+                    onCopy={handleProtectedCopy}
+                  />
+                </section>
+              </>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Toast Notification Pill */}
+      {toast && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-2xl ${
+            toast.tone === "error"
+              ? "border-red-800 bg-red-950/95 text-red-200"
+              : "border-zinc-700 bg-zinc-900/95 text-zinc-100"
+          }`}
+        >
+          {toast.tone === "error" ? (
+            <ShieldAlert className="h-4 w-4 text-red-400" />
+          ) : (
+            <ShieldCheck className="h-4 w-4 text-cyan-400" />
+          )}
+          <span>{toast.text}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NavButton({
+  active,
+  onClick,
+  icon,
+  label,
+  badge,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+  badge?: number;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+        active
+          ? "bg-zinc-800/90 text-zinc-100"
+          : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+      }`}
+    >
+      <span className="flex items-center gap-2 truncate">
+        {icon}
+        <span className="truncate">{label}</span>
+      </span>
+      {badge !== undefined && badge > 0 && (
+        <span className="ml-1 rounded-full bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+          {badge}
+        </span>
+      )}
+    </button>
+  );
+}

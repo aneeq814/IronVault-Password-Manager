@@ -1,0 +1,663 @@
+use chrono::{Duration, Utc};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::crypto::{
+    decrypt_envelope_payload, derive_master_key, seal_envelope, unlock_envelope_keys, CryptoError,
+    HashedRecoveryCode, KdfParams, SecretKey256, VaultEnvelope,
+};
+
+pub const MAX_BACKUPS: usize = 5;
+pub const MAX_PASSWORD_HISTORY: usize = 10;
+pub const TRASH_RETENTION_DAYS: i64 = 30;
+
+#[derive(Debug, Error)]
+pub enum VaultError {
+    #[error("Cryptography error: {0}")]
+    Crypto(#[from] CryptoError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Invalid vault JSON data")]
+    InvalidJson,
+    #[error("Vault file does not exist")]
+    NotFound,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomFieldType {
+    Text,
+    Hidden,
+    Boolean,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct CustomField {
+    pub name: String,
+    pub value: String,
+    #[zeroize(skip)]
+    pub field_type: CustomFieldType,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct PasswordHistoryEntry {
+    pub password: String,
+    pub changed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct LoginData {
+    pub username: String,
+    pub password: String,
+    pub urls: Vec<String>,
+    pub totp_secret: Option<String>,
+    pub notes: String,
+    pub custom_fields: Vec<CustomField>,
+    pub password_history: Vec<PasswordHistoryEntry>,
+    pub password_updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct CardData {
+    pub cardholder: String,
+    pub number: String,
+    pub expiry_month: String,
+    pub expiry_year: String,
+    pub cvv: String,
+    pub pin: String,
+    pub brand: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct SecureNoteData {
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct RecoveryKeyData {
+    pub key_type: String,
+    pub identifier: String,
+    pub secret_value: String,
+    pub passphrase: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ItemData {
+    Login(LoginData),
+    Card(CardData),
+    SecureNote(SecureNoteData),
+    RecoveryKey(RecoveryKeyData),
+}
+
+impl Zeroize for ItemData {
+    fn zeroize(&mut self) {
+        match self {
+            ItemData::Login(d) => d.zeroize(),
+            ItemData::Card(d) => d.zeroize(),
+            ItemData::SecureNote(d) => d.zeroize(),
+            ItemData::RecoveryKey(d) => d.zeroize(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultItem {
+    pub id: String,
+    pub title: String,
+    pub favorite: bool,
+    pub folder_id: Option<String>,
+    pub tags: Vec<String>,
+    pub data: ItemData,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
+}
+
+impl Zeroize for VaultItem {
+    fn zeroize(&mut self) {
+        self.title.zeroize();
+        self.tags.zeroize();
+        self.data.zeroize();
+    }
+}
+
+impl Drop for VaultItem {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultSettings {
+    pub idle_timeout_secs: u64,
+    pub clipboard_clear_secs: u64,
+    pub lock_on_minimize_to_tray: bool,
+    pub screen_shield_enabled: bool,
+    pub global_hotkey: String,
+}
+
+impl Default for VaultSettings {
+    fn default() -> Self {
+        Self {
+            idle_timeout_secs: 180,
+            clipboard_clear_secs: 20,
+            lock_on_minimize_to_tray: false,
+            screen_shield_enabled: true,
+            global_hotkey: "Ctrl+Alt+Space".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultPayload {
+    pub items: Vec<VaultItem>,
+    pub folders: Vec<Folder>,
+    pub recovery_codes: Vec<HashedRecoveryCode>,
+    pub settings: VaultSettings,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl VaultPayload {
+    pub fn new_empty() -> Self {
+        let now = Utc::now().to_rfc3339();
+        Self {
+            items: Vec::new(),
+            folders: vec![
+                Folder {
+                    id: "folder-personal".to_string(),
+                    name: "Personal".to_string(),
+                },
+                Folder {
+                    id: "folder-finance".to_string(),
+                    name: "Finance".to_string(),
+                },
+                Folder {
+                    id: "folder-dev".to_string(),
+                    name: "Development".to_string(),
+                },
+            ],
+            recovery_codes: Vec::new(),
+            settings: VaultSettings::default(),
+            created_at: now.clone(),
+            updated_at: now,
+        }
+    }
+
+    /// Purges items that have been in Trash for more than 30 days.
+    pub fn purge_expired_trash(&mut self) -> usize {
+        let cutoff = Utc::now() - Duration::days(TRASH_RETENTION_DAYS);
+        let before = self.items.len();
+        self.items.retain(|item| match &item.deleted_at {
+            None => true,
+            Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
+                Ok(dt) => dt.with_timezone(&Utc) > cutoff,
+                Err(_) => true,
+            },
+        });
+        before.saturating_sub(self.items.len())
+    }
+}
+
+impl Zeroize for VaultPayload {
+    fn zeroize(&mut self) {
+        for item in &mut self.items {
+            item.zeroize();
+        }
+        self.items.clear();
+        self.recovery_codes.clear();
+    }
+}
+
+impl Drop for VaultPayload {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+/// Non-secret pointer file storing only the user's configured `.vault` path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppPointerConfig {
+    pub vault_path: String,
+}
+
+pub fn default_app_data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join("IronVault");
+    }
+    PathBuf::from(".").join("IronVault")
+}
+
+pub fn default_vault_path() -> PathBuf {
+    default_app_data_dir().join("personal.vault")
+}
+
+fn pointer_config_path() -> PathBuf {
+    default_app_data_dir().join("config.json")
+}
+
+pub fn load_configured_vault_path() -> PathBuf {
+    let cfg_path = pointer_config_path();
+    if let Ok(raw) = fs::read_to_string(&cfg_path) {
+        if let Ok(cfg) = serde_json::from_str::<AppPointerConfig>(&raw) {
+            if !cfg.vault_path.trim().is_empty() {
+                return PathBuf::from(cfg.vault_path);
+            }
+        }
+    }
+    default_vault_path()
+}
+
+pub fn save_configured_vault_path(path: &Path) -> Result<(), VaultError> {
+    let cfg_path = pointer_config_path();
+    if let Some(parent) = cfg_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let cfg = AppPointerConfig {
+        vault_path: path.to_string_lossy().to_string(),
+    };
+    let bytes = serde_json::to_vec_pretty(&cfg).map_err(|_| VaultError::InvalidJson)?;
+    let tmp = cfg_path.with_extension("json.tmp");
+    {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, &cfg_path)?;
+    Ok(())
+}
+
+pub fn backups_dir_for(vault_path: &Path) -> PathBuf {
+    vault_path
+        .parent()
+        .map(|p| p.join("backups"))
+        .unwrap_or_else(|| default_app_data_dir().join("backups"))
+}
+
+pub fn read_envelope(vault_path: &Path) -> Result<VaultEnvelope, VaultError> {
+    if !vault_path.exists() {
+        return Err(VaultError::NotFound);
+    }
+    let raw = fs::read(vault_path)?;
+    serde_json::from_slice::<VaultEnvelope>(&raw).map_err(|_| VaultError::InvalidJson)
+}
+
+/// Atomically saves an encrypted `VaultEnvelope`:
+/// 1. Writes to `<vault_path>.tmp` and calls `file.sync_all()`.
+/// 2. Copies existing `<vault_path>` into `<parent>/backups/` with timestamp, keeping last 5 backups.
+/// 3. Atomically replaces `<vault_path>` with `<vault_path>.tmp`.
+pub fn atomic_save_envelope(vault_path: &Path, envelope: &VaultEnvelope) -> Result<(), VaultError> {
+    if let Some(parent) = vault_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let serialized = serde_json::to_vec_pretty(envelope).map_err(|_| VaultError::InvalidJson)?;
+    let tmp_path = PathBuf::from(format!("{}.tmp", vault_path.display()));
+
+    {
+        let mut tmp_file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)?;
+        tmp_file.write_all(&serialized)?;
+        tmp_file.sync_all()?;
+    }
+
+    if vault_path.exists() {
+        let bdir = backups_dir_for(vault_path);
+        fs::create_dir_all(&bdir)?;
+        let stem = vault_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("personal");
+        let ts = Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
+        let backup_file = bdir.join(format!("{}.{}.vault.bak", stem, ts));
+        fs::copy(vault_path, &backup_file)?;
+        prune_old_backups(&bdir, MAX_BACKUPS)?;
+    }
+
+    fs::rename(&tmp_path, vault_path)?;
+    Ok(())
+}
+
+fn prune_old_backups(backups_dir: &Path, max_keep: usize) -> Result<(), VaultError> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(backups_dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.ends_with(".vault.bak"))
+                    .unwrap_or(false)
+        })
+        .collect();
+
+    // Filenames contain ISO-like UTC timestamps, so lexicographical order == chronological order.
+    entries.sort();
+
+    if entries.len() > max_keep {
+        let remove_count = entries.len() - max_keep;
+        for old in entries.into_iter().take(remove_count) {
+            let _ = fs::remove_file(old);
+        }
+    }
+    Ok(())
+}
+
+/// High-level helper to create and save a brand new vault on disk.
+pub fn create_new_vault_file(
+    vault_path: &Path,
+    master_password: &[u8],
+    keyfile_bytes: Option<&[u8]>,
+    kdf_params: KdfParams,
+    payload: &VaultPayload,
+) -> Result<(SecretKey256, SecretKey256, VaultEnvelope), VaultError> {
+    let keyfile_required = keyfile_bytes.is_some();
+    let master_key = derive_master_key(master_password, &kdf_params, keyfile_bytes)?;
+    let vault_key = SecretKey256::generate();
+
+    let payload_bytes = zeroize::Zeroizing::new(
+        serde_json::to_vec(payload).map_err(|_| VaultError::InvalidJson)?,
+    );
+
+    let envelope = seal_envelope(
+        &master_key,
+        &vault_key,
+        kdf_params,
+        keyfile_required,
+        None,
+        &payload_bytes,
+    )?;
+
+    atomic_save_envelope(vault_path, &envelope)?;
+    Ok((master_key, vault_key, envelope))
+}
+
+/// Helper used for full verification & tests: decrypts an envelope completely.
+pub fn decrypt_vault_payload_from_envelope(
+    envelope: &VaultEnvelope,
+    master_password: &[u8],
+    keyfile_bytes: Option<&[u8]>,
+) -> Result<VaultPayload, VaultError> {
+    if envelope.keyfile_required && keyfile_bytes.is_none() {
+        return Err(VaultError::Crypto(CryptoError::KeyfileRequired));
+    }
+    let master_key = derive_master_key(master_password, &envelope.kdf_params, keyfile_bytes)?;
+    let (vault_key, _totp) = unlock_envelope_keys(envelope, &master_key)?;
+    let plain = decrypt_envelope_payload(envelope, &vault_key)?;
+    serde_json::from_slice::<VaultPayload>(&plain).map_err(|_| VaultError::InvalidJson)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use std::thread;
+    use std::time::Duration as StdDuration;
+
+    fn test_kdf() -> KdfParams {
+        // Fast parameters for unit tests; production uses 65536 KiB / 3 iters / 4 lanes.
+        KdfParams::new_custom(8192, 1, 1)
+    }
+
+    fn temp_vault_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvault_test_{}_{}",
+            name,
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sample_payload() -> VaultPayload {
+        let mut payload = VaultPayload::new_empty();
+        let now = Utc::now().to_rfc3339();
+        payload.items.push(VaultItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: "GitHub".to_string(),
+            favorite: true,
+            folder_id: Some("folder-dev".to_string()),
+            tags: vec!["code".to_string()],
+            data: ItemData::Login(LoginData {
+                username: "aneeq@example.local".to_string(),
+                password: "Correct-Horse-Battery-Staple!99".to_string(),
+                urls: vec!["https://github.com".to_string()],
+                totp_secret: Some("JBSWY3DPEHPK3PXP".to_string()),
+                notes: "Personal account".to_string(),
+                custom_fields: vec![CustomField {
+                    name: "Recovery Email".to_string(),
+                    value: "backup@example.local".to_string(),
+                    field_type: CustomFieldType::Text,
+                }],
+                password_history: vec![],
+                password_updated_at: now.clone(),
+            }),
+            created_at: now.clone(),
+            updated_at: now,
+            deleted_at: None,
+        });
+        payload
+    }
+
+    #[test]
+    fn test_encrypt_decrypt_roundtrip() {
+        let dir = temp_vault_dir("roundtrip");
+        let path = dir.join("personal.vault");
+        let payload = sample_payload();
+
+        create_new_vault_file(&path, b"SuperSecretMaster!123", None, test_kdf(), &payload)
+            .expect("vault creation should succeed");
+
+        let env = read_envelope(&path).expect("reading envelope should succeed");
+        assert_eq!(env.magic, "IRONVAULT");
+        assert_eq!(env.version, 1);
+        assert!(!env.keyfile_required);
+        assert!(!env.totp_required);
+
+        let decrypted =
+            decrypt_vault_payload_from_envelope(&env, b"SuperSecretMaster!123", None)
+                .expect("decryption should succeed");
+
+        assert_eq!(decrypted.items.len(), 1);
+        assert_eq!(decrypted.items[0].title, "GitHub");
+        if let ItemData::Login(ref l) = decrypted.items[0].data {
+            assert_eq!(l.password, "Correct-Horse-Battery-Staple!99");
+        } else {
+            panic!("expected Login item");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_wrong_master_password_fails() {
+        let dir = temp_vault_dir("wrong_pw");
+        let path = dir.join("personal.vault");
+        let payload = sample_payload();
+
+        create_new_vault_file(&path, b"RightPassword!2026", None, test_kdf(), &payload).unwrap();
+        let env = read_envelope(&path).unwrap();
+
+        let res = decrypt_vault_payload_from_envelope(&env, b"WrongPassword!2026", None);
+        assert!(matches!(
+            res,
+            Err(VaultError::Crypto(CryptoError::AuthenticationFailed))
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_keyfile_missing_or_wrong_fails() {
+        let dir = temp_vault_dir("keyfile");
+        let path = dir.join("personal.vault");
+        let payload = sample_payload();
+        let kf = b"this-is-a-usb-keyfile-secret-bytes-0123456789";
+
+        create_new_vault_file(
+            &path,
+            b"MasterWithKeyfile!",
+            Some(kf),
+            test_kdf(),
+            &payload,
+        )
+        .unwrap();
+        let env = read_envelope(&path).unwrap();
+        assert!(env.keyfile_required);
+
+        // Missing keyfile must fail
+        let missing = decrypt_vault_payload_from_envelope(&env, b"MasterWithKeyfile!", None);
+        assert!(matches!(
+            missing,
+            Err(VaultError::Crypto(CryptoError::KeyfileRequired))
+        ));
+
+        // Wrong keyfile must fail
+        let wrong = decrypt_vault_payload_from_envelope(
+            &env,
+            b"MasterWithKeyfile!",
+            Some(b"wrong-keyfile-contents"),
+        );
+        assert!(matches!(
+            wrong,
+            Err(VaultError::Crypto(CryptoError::AuthenticationFailed))
+        ));
+
+        // Correct password + correct keyfile must succeed
+        let ok = decrypt_vault_payload_from_envelope(&env, b"MasterWithKeyfile!", Some(kf));
+        assert!(ok.is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_tampering_totp_required_or_kdf_params_fails_aad() {
+        let kdf = test_kdf();
+        let mk = derive_master_key(b"MasterPw!AAD", &kdf, None).unwrap();
+        let vk = SecretKey256::generate();
+        let payload_bytes = serde_json::to_vec(&sample_payload()).unwrap();
+        let totp_secret = b"0123456789abcdef0123";
+
+        let envelope = seal_envelope(
+            &mk,
+            &vk,
+            kdf,
+            false,
+            Some(totp_secret),
+            &payload_bytes,
+        )
+        .unwrap();
+        assert!(envelope.totp_required);
+
+        // Tamper 1: Flip totp_required from true to false
+        let mut flipped = envelope.clone();
+        flipped.totp_required = false;
+        flipped.totp_secret_nonce_b64 = None;
+        flipped.encrypted_totp_secret_b64 = None;
+        assert!(matches!(
+            unlock_envelope_keys(&flipped, &mk),
+            Err(CryptoError::AuthenticationFailed)
+        ));
+        assert!(matches!(
+            decrypt_envelope_payload(&flipped, &vk),
+            Err(CryptoError::AuthenticationFailed)
+        ));
+
+        // Tamper 2: Downgrade KDF mem_kib in header
+        let mut downgraded = envelope.clone();
+        downgraded.kdf_params.mem_kib = 4096;
+        assert!(matches!(
+            unlock_envelope_keys(&downgraded, &mk),
+            Err(CryptoError::AuthenticationFailed)
+        ));
+        assert!(matches!(
+            decrypt_envelope_payload(&downgraded, &vk),
+            Err(CryptoError::AuthenticationFailed)
+        ));
+
+        // Tamper 3: Flip keyfile_required
+        let mut kf_tampered = envelope.clone();
+        kf_tampered.keyfile_required = true;
+        assert!(matches!(
+            unlock_envelope_keys(&kf_tampered, &mk),
+            Err(CryptoError::AuthenticationFailed)
+        ));
+    }
+
+    #[test]
+    fn test_tampering_ciphertext_bytes_fails() {
+        let kdf = test_kdf();
+        let mk = derive_master_key(b"MasterPw!CT", &kdf, None).unwrap();
+        let vk = SecretKey256::generate();
+        let payload_bytes = serde_json::to_vec(&sample_payload()).unwrap();
+
+        let mut env = seal_envelope(&mk, &vk, kdf, false, None, &payload_bytes).unwrap();
+        let mut ct = B64.decode(&env.encrypted_payload_b64).unwrap();
+        ct[0] ^= 0xFF;
+        env.encrypted_payload_b64 = B64.encode(ct);
+
+        assert!(matches!(
+            decrypt_envelope_payload(&env, &vk),
+            Err(CryptoError::AuthenticationFailed)
+        ));
+    }
+
+    #[test]
+    fn test_atomic_save_creates_rotating_backups_max_5() {
+        let dir = temp_vault_dir("backups");
+        let path = dir.join("personal.vault");
+        let payload = sample_payload();
+        let kdf = test_kdf();
+
+        let (mk, vk, env0) =
+            create_new_vault_file(&path, b"BackupPw!123", None, kdf.clone(), &payload).unwrap();
+        let bdir = backups_dir_for(&path);
+        assert!(!bdir.exists(), "no backup on initial creation");
+
+        let payload_bytes = serde_json::to_vec(&payload).unwrap();
+        // Perform 7 subsequent saves -> should create 7 backups and prune to MAX_BACKUPS (5)
+        for _ in 0..7 {
+            thread::sleep(StdDuration::from_millis(5));
+            let env = seal_envelope(&mk, &vk, kdf.clone(), false, None, &payload_bytes).unwrap();
+            atomic_save_envelope(&path, &env).unwrap();
+        }
+
+        let _ = env0;
+        assert!(path.exists());
+        assert!(!PathBuf::from(format!("{}.tmp", path.display())).exists());
+
+        let backup_count = fs::read_dir(&bdir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .map(|n| n.ends_with(".vault.bak"))
+                    .unwrap_or(false)
+            })
+            .count();
+        assert_eq!(backup_count, MAX_BACKUPS);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

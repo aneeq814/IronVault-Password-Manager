@@ -1,0 +1,124 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  Folder,
+  GeneratedSecret,
+  PassphraseGenOptions,
+  PasswordGenOptions,
+  TotpCodeInfo,
+  TotpSetupConfirmDto,
+  TotpSetupInitDto,
+  UnlockStepResult,
+  VaultHealthReport,
+  VaultItem,
+  VaultSettings,
+  VaultStatusDto,
+} from "./types";
+
+export const api = {
+  getVaultStatus: () => invoke<VaultStatusDto>("get_vault_status"),
+  setVaultPath: (path: string) => invoke<VaultStatusDto>("set_vault_path", { path }),
+  generateKeyfile: (destPath: string) =>
+    invoke<string>("generate_keyfile", { destPath }),
+  createVault: (masterPassword: string, keyfilePath: string | null) =>
+    invoke<VaultStatusDto>("create_vault", { masterPassword, keyfilePath }),
+  unlockWithPassword: (masterPassword: string, keyfilePath: string | null) =>
+    invoke<UnlockStepResult>("unlock_with_password", { masterPassword, keyfilePath }),
+  verifyUnlockTotp: (code: string) =>
+    invoke<UnlockStepResult>("verify_unlock_totp", { code }),
+  lockVault: () => invoke<void>("lock_vault"),
+
+  beginTotpSetup: (masterPassword: string) =>
+    invoke<TotpSetupInitDto>("begin_totp_setup", { masterPassword }),
+  confirmTotpSetup: (code: string) =>
+    invoke<TotpSetupConfirmDto>("confirm_totp_setup", { code }),
+  cancelTotpSetup: () => invoke<void>("cancel_totp_setup"),
+  disableTotp: (masterPassword: string, code: string) =>
+    invoke<void>("disable_totp", { masterPassword, code }),
+  regenerateRecoveryCodes: (masterPassword: string) =>
+    invoke<string[]>("regenerate_recovery_codes", { masterPassword }),
+  changeMasterPassword: (
+    currentPassword: string,
+    newPassword: string,
+    keyfileMode: "keep" | "remove" | "set",
+    keyfilePath: string | null,
+  ) =>
+    invoke<void>("change_master_password", {
+      currentPassword,
+      newPassword,
+      keyfileMode,
+      keyfilePath,
+    }),
+
+  getItems: () => invoke<VaultItem[]>("get_items"),
+  getFolders: () => invoke<Folder[]>("get_folders"),
+  upsertItem: (item: VaultItem) => invoke<VaultItem>("upsert_item", { item }),
+  toggleFavorite: (id: string) => invoke<VaultItem>("toggle_favorite", { id }),
+  softDeleteItem: (id: string) => invoke<void>("soft_delete_item", { id }),
+  restoreItem: (id: string) => invoke<void>("restore_item", { id }),
+  purgeItem: (id: string) => invoke<void>("purge_item", { id }),
+  emptyTrash: () => invoke<number>("empty_trash"),
+
+  createFolder: (name: string) => invoke<Folder>("create_folder", { name }),
+  renameFolder: (id: string, name: string) =>
+    invoke<Folder>("rename_folder", { id, name }),
+  deleteFolder: (id: string) => invoke<void>("delete_folder", { id }),
+
+  getItemTotp: (secretOrUri: string) =>
+    invoke<TotpCodeInfo>("get_item_totp", { secretOrUri }),
+  generateRandomPassword: (opts: PasswordGenOptions) =>
+    invoke<GeneratedSecret>("generate_random_password", { opts }),
+  generateDicewarePassphrase: (opts: PassphraseGenOptions) =>
+    invoke<GeneratedSecret>("generate_diceware_passphrase", { opts }),
+  runHealthAudit: () => invoke<VaultHealthReport>("run_health_audit"),
+
+  updateSettings: (settings: VaultSettings, masterPassword: string | null) =>
+    invoke<VaultSettings>("update_settings", { settings, masterPassword }),
+  copySecret: (secret: string) => invoke<number>("copy_secret", { secret }),
+  minimizeToTray: () => invoke<void>("minimize_to_tray"),
+
+  pickOpenFile: (
+    title: string,
+    filterName?: string,
+    extensions?: string[],
+  ) =>
+    invoke<string | null>("pick_open_file", {
+      title,
+      filterName: filterName ?? null,
+      extensions: extensions ?? null,
+    }),
+  pickSaveFile: (
+    title: string,
+    defaultFileName: string,
+    filterName?: string,
+    extensions?: string[],
+  ) =>
+    invoke<string | null>("pick_save_file", {
+      title,
+      defaultFileName,
+      filterName: filterName ?? null,
+      extensions: extensions ?? null,
+    }),
+
+  importFromFile: (
+    format: "bitwarden_json" | "bitwarden_csv" | "keepass_csv",
+    filePath: string,
+  ) => invoke<number>("import_from_file", { format, filePath }),
+  exportVaultBackup: (
+    masterPassword: string,
+    totpCode: string | null,
+    destPath: string,
+  ) =>
+    invoke<void>("export_vault_backup", { masterPassword, totpCode, destPath }),
+  exportProtectedJson: (
+    masterPassword: string,
+    totpCode: string | null,
+    exportPassword: string,
+    destPath: string,
+  ) =>
+    invoke<void>("export_protected_json", {
+      masterPassword,
+      totpCode,
+      exportPassword,
+      destPath,
+    }),
+};
