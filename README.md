@@ -2,6 +2,14 @@
 
 A hardened, 100% offline desktop password manager for Windows built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, and **Tailwind CSS**.
 
+## Download
+
+[![Download IronVault for Windows](https://img.shields.io/badge/Download-IronVault_v1.0.0_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.0.0/IronVault_1.0.0_x64-setup.exe)
+
+- **Windows 10/11 (64-bit) Installer:** [IronVault_1.0.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.0.0/IronVault_1.0.0_x64-setup.exe) (1.56 MB)
+- **All Releases:** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases)
+- **SHA-256:** `dc89d635f6d341b8b23ef20d6ffd32ca88380d139c54fcf2cf3c1c9c3417af34`
+
 ## Key Features
 
 ### Cryptography & Authentication
