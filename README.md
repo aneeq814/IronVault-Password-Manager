@@ -21,6 +21,25 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 2. Add items via **New** (Logins, Cards, Identities, Secure Notes, Recovery/SSH Keys), scan 2FA QR codes in the **Authenticator** tab, or import existing passwords in **Settings → Import**.
 3. Create regular encrypted backups via **Settings → Create Full Encrypted Backup (`.ivbackup`)**.
 
+## Screenshots
+
+*(All screenshots below use synthetic demo data — no real accounts or personal files.)*
+
+### Vault Dashboard & Item Inspector
+![IronVault Vault Dashboard](docs/screenshots/vault-dashboard.png)
+
+### Live TOTP Authenticator & Offline QR Scanning
+![IronVault Live TOTP Authenticator](docs/screenshots/authenticator.png)
+
+### Encrypted Photos & Videos Vault
+![IronVault Encrypted Media Vault](docs/screenshots/media-vault.png)
+
+### Offline Health Audit, HIBP Check & Encrypted Access Log
+![IronVault Health Audit and Access Log](docs/screenshots/health-audit.png)
+
+### Hardened Unlock Screen (Master Password + 2FA + Windows Hello)
+![IronVault Unlock Screen](docs/screenshots/unlock-screen.png)
+
 ## Key Features
 
 ### Cryptography & Authentication
