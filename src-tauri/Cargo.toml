@@ -28,6 +28,8 @@ zeroize = { version = "1", features = ["derive"] }
 secrecy = "0.10"
 totp-rs = { version = "5", features = ["otpauth"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rqrr = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
 base32 = "0.5"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }

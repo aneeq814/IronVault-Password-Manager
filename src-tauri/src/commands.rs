@@ -40,6 +40,10 @@ use crate::media::{
     delete_media_blobs, detect_media_type, encrypt_bytes_to_variant, encrypt_file_to_blob,
     export_blob_to_file, MediaVariant, DEFAULT_MEDIA_CHUNK_SIZE,
 };
+use crate::qr_scan::{
+    scan_totp_qr_from_clipboard, scan_totp_qr_from_file, scan_totp_qr_from_screen,
+    ScannedTotpAccount,
+};
 use crate::totp::{compute_item_totp, TotpCodeInfo};
 use crate::vault::{AccessLogEntry, Folder, MediaItem, VaultItem, VaultSettings};
 use crate::windows_hello::HelloStatusDto;
@@ -1418,4 +1422,74 @@ pub fn retry_shred_csv(state: State<'_, AppState>, file_path: String) -> Result<
     let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
     mgr.retry_shred_pending_csv(&PathBuf::from(file_path))
         .map_err(|e| e.to_string())
+}
+
+// --- Offline QR Code Screenshot / Screen / Clipboard Scanning for 2FA TOTP ---
+
+#[tauri::command]
+pub async fn scan_totp_qr_screen(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<ScannedTotpAccount>, String> {
+    {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !mgr.is_unlocked() {
+            return Err("Vault is locked".to_string());
+        }
+    }
+
+    // Temporarily hide IronVault (without minimizing, so lock-on-minimize is never tripped)
+    // so a QR code directly behind our window is cleanly visible to screen capture.
+    let was_visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if was_visible {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.hide();
+        }
+    }
+
+    let scan_res = tauri::async_runtime::spawn_blocking(move || {
+        if was_visible {
+            std::thread::sleep(std::time::Duration::from_millis(240));
+        }
+        scan_totp_qr_from_screen()
+    })
+    .await
+    .map_err(|e| format!("QR screen scan failed: {}", e))?;
+
+    if was_visible {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+
+    scan_res.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn scan_totp_qr_clipboard(state: State<'_, AppState>) -> Result<Vec<ScannedTotpAccount>, String> {
+    {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !mgr.is_unlocked() {
+            return Err("Vault is locked".to_string());
+        }
+    }
+    scan_totp_qr_from_clipboard().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn scan_totp_qr_file(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<Vec<ScannedTotpAccount>, String> {
+    {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !mgr.is_unlocked() {
+            return Err("Vault is locked".to_string());
+        }
+    }
+    scan_totp_qr_from_file(&PathBuf::from(file_path)).map_err(|e| e.to_string())
 }

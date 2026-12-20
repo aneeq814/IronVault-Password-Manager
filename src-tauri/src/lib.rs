@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod generator;
 pub mod import_export;
 pub mod media;
+pub mod qr_scan;
 pub mod totp;
 pub mod vault;
 pub mod windows_hello;
@@ -527,6 +528,9 @@ pub fn run() {
             commands::preview_chrome_edge_csv,
             commands::commit_chrome_edge_csv,
             commands::retry_shred_csv,
+            commands::scan_totp_qr_screen,
+            commands::scan_totp_qr_clipboard,
+            commands::scan_totp_qr_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IronVault");

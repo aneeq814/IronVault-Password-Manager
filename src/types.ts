@@ -316,6 +316,14 @@ export interface TotpCodeInfo {
   remaining_secs: number;
 }
 
+export interface ScannedTotpAccount {
+  issuer: string;
+  account_name: string;
+  secret_or_uri: string;
+  preview_code: string;
+  period: number;
+}
+
 export interface PasswordGenOptions {
   length: number;
   uppercase: boolean;

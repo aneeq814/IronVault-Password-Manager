@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Check,
+  ClipboardPaste,
   Clock,
   Copy,
   CreditCard,
@@ -10,13 +11,16 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Image as ImageIcon,
   Keyboard,
   KeyRound,
   Lock,
   Paperclip,
   Plus,
+  QrCode,
   RotateCcw,
   Save,
+  Scan,
   Shield,
   Star,
   Trash2,
@@ -64,6 +68,8 @@ interface ItemInspectorProps {
   ) => void;
   onDirectAutoType: (item: VaultItem) => Promise<void>;
   onToast: (msg: string, tone?: "info" | "error") => void;
+  onClose: () => void;
+  disableEscapeClose?: boolean;
   onCancelNew?: () => void;
 }
 
@@ -82,6 +88,8 @@ export function ItemInspector({
   onRequestReprompt,
   onDirectAutoType,
   onToast,
+  onClose,
+  disableEscapeClose = false,
   onCancelNew,
 }: ItemInspectorProps) {
   const [editing, setEditing] = useState(startInEdit);
@@ -94,12 +102,15 @@ export function ItemInspector({
   const [showHistory, setShowHistory] = useState(false);
   const [saving, setSaving] = useState(false);
   const [attBusy, setAttBusy] = useState(false);
+  const [qrScanBusy, setQrScanBusy] = useState(false);
   const [previewAtt, setPreviewAtt] = useState<AttachmentMeta | null>(null);
+  const [confirmDiscardClose, setConfirmDiscardClose] = useState(false);
 
   useEffect(() => {
     setUnlockedItem(null);
     setGrantRemainingSecs(0);
     setPreviewAtt(null);
+    setConfirmDiscardClose(false);
     setDraft(item ? structuredClone(item) : null);
     setTagsText(item ? item.tags.join(", ") : "");
     setPatternsText(
@@ -110,7 +121,7 @@ export function ItemInspector({
     setEditing(startInEdit);
     setRevealed({});
     setShowHistory(false);
-  }, [item?.id, startInEdit]);
+  }, [item?.id, item?.data.type, startInEdit]);
 
   // Keep draft synced when unlockedItem loads or attachments change on non-reprompt items
   useEffect(() => {
@@ -147,6 +158,48 @@ export function ItemInspector({
     }, 1000);
     return () => window.clearInterval(t);
   }, [grantRemainingSecs, editing]);
+
+  // Close item detail panel on Escape (only when not editing, no modal open, and focus not in a form input)
+  useEffect(() => {
+    if (!item || !draft) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (confirmDiscardClose) {
+        e.preventDefault();
+        setConfirmDiscardClose(false);
+        return;
+      }
+      if (editing || previewAtt || disableEscapeClose) return;
+
+      const node = e.target as HTMLElement | null;
+      if (node) {
+        const tag = node.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          node.isContentEditable
+        ) {
+          return;
+        }
+      }
+
+      e.preventDefault();
+      setRevealed({});
+      setUnlockedItem(null);
+      setGrantRemainingSecs(0);
+      setShowHistory(false);
+      setPreviewAtt(null);
+      setEditing(false);
+      setConfirmDiscardClose(false);
+      setDraft(null);
+      onClose();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [item, draft, editing, previewAtt, confirmDiscardClose, disableEscapeClose, onClose]);
 
   if (!item || !draft) {
     return (
@@ -188,6 +241,38 @@ export function ItemInspector({
 
   const toggleReveal = (key: string) =>
     setRevealed((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  const hasUnsavedEditChanges = (): boolean => {
+    if (!editing) return false;
+    const base = unlockedItem ?? item;
+    const baseTags = base.tags.join(", ");
+    if (tagsText !== baseTags) return true;
+    if (base.data.type === "login") {
+      const basePatterns = (base.data.auto_type_window_patterns ?? []).join(", ");
+      if (patternsText !== basePatterns) return true;
+    }
+    return JSON.stringify(draft) !== JSON.stringify(base);
+  };
+
+  const performClose = () => {
+    setRevealed({});
+    setUnlockedItem(null);
+    setGrantRemainingSecs(0);
+    setShowHistory(false);
+    setPreviewAtt(null);
+    setEditing(false);
+    setConfirmDiscardClose(false);
+    setDraft(null);
+    onClose();
+  };
+
+  const handleCloseClick = () => {
+    if (editing && hasUnsavedEditChanges()) {
+      setConfirmDiscardClose(true);
+      return;
+    }
+    performClose();
+  };
 
   const isTrashed = item.deleted_at !== null;
   const folderName =
@@ -291,6 +376,54 @@ export function ItemInspector({
         setAttBusy(false);
       }
     });
+  };
+
+  const handleScanTotpQr = async (source: "screen" | "clipboard" | "file") => {
+    if (draft.data.type !== "login") return;
+    setQrScanBusy(true);
+    try {
+      let accounts;
+      if (source === "screen") {
+        accounts = await api.scanTotpQrScreen();
+      } else if (source === "clipboard") {
+        accounts = await api.scanTotpQrClipboard();
+      } else {
+        const picked = await api.pickOpenFile(
+          "Select 2FA QR Code Screenshot / Image",
+          "Image Files",
+          ["png", "jpg", "jpeg", "webp", "bmp", "gif"],
+        );
+        if (!picked) return;
+        accounts = await api.scanTotpQrFile(picked);
+      }
+      if (!accounts || accounts.length === 0) {
+        onToast("No valid 2FA TOTP account found in QR code", "error");
+        return;
+      }
+      const first = accounts[0];
+      setDraft((prev) => {
+        if (!prev || prev.data.type !== "login") return prev;
+        return {
+          ...prev,
+          title: prev.title.trim() ? prev.title : first.issuer,
+          data: {
+            ...prev.data,
+            username: prev.data.username.trim() ? prev.data.username : first.account_name,
+            totp_secret: first.secret_or_uri,
+          },
+        };
+      });
+      const codeFmt = `${first.preview_code.slice(0, 3)} ${first.preview_code.slice(3)}`;
+      onToast(
+        `Scanned 2FA QR for ${first.issuer} — live code: ${codeFmt}${
+          accounts.length > 1 ? ` (+${accounts.length - 1} more in QR; use Authenticator tab to bulk import all)` : ""
+        }`,
+      );
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setQrScanBusy(false);
+    }
   };
 
   const handleQuickGenerate = async () => {
@@ -489,6 +622,15 @@ export function ItemInspector({
               </button>
             </>
           )}
+          <button
+            type="button"
+            onClick={handleCloseClick}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
+            title="Close (Esc)"
+            aria-label="Close item details"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       </div>
 
@@ -689,10 +831,45 @@ export function ItemInspector({
             )}
 
             {editing && (
-              <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5">
-                <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">
-                  Website 2FA TOTP Secret (Base32 or otpauth:// URI)
-                </label>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-medium text-zinc-400 flex items-center gap-1.5">
+                    <QrCode className="h-3.5 w-3.5 text-cyan-400" />
+                    Website 2FA TOTP Secret (Base32 or otpauth:// URI)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={qrScanBusy}
+                      onClick={() => void handleScanTotpQr("screen")}
+                      title="Hide IronVault briefly and scan a 2FA QR code currently visible on your screen"
+                      className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Scan className="h-3 w-3" />
+                      {qrScanBusy ? "Scanning…" : "Scan Screen"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={qrScanBusy}
+                      onClick={() => void handleScanTotpQr("clipboard")}
+                      title="Scan a QR screenshot copied with Win+Shift+S or PrintScreen"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <ClipboardPaste className="h-3 w-3" />
+                      Paste QR
+                    </button>
+                    <button
+                      type="button"
+                      disabled={qrScanBusy}
+                      onClick={() => void handleScanTotpQr("file")}
+                      title="Pick a saved QR screenshot image file (.png, .jpg, .webp, .bmp)"
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <ImageIcon className="h-3 w-3" />
+                      QR Image…
+                    </button>
+                  </div>
+                </div>
                 <input
                   type="text"
                   value={draft.data.totp_secret ?? ""}
@@ -709,6 +886,9 @@ export function ItemInspector({
                   placeholder="JBSWY3DPEHPK3PXP or otpauth://totp/…"
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
                 />
+                <p className="text-[10px] text-zinc-500">
+                  Tip: Open the website&apos;s 2FA QR code and click <strong>Scan Screen</strong>, or snip it with <kbd className="rounded bg-zinc-800 px-1 py-0.5 font-mono text-zinc-300">Win+Shift+S</kbd> and click <strong>Paste QR</strong> (100% offline, no temp files).
+                </p>
               </div>
             )}
 
@@ -1843,6 +2023,36 @@ export function ItemInspector({
           onCopy={onCopy}
           onClose={() => setPreviewAtt(null)}
         />
+      )}
+
+      {/* Unsaved Edit Changes Confirmation Modal */}
+      {confirmDiscardClose && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-zinc-700 bg-zinc-900 p-5 space-y-4 shadow-2xl">
+            <div className="text-sm font-semibold text-zinc-100">
+              Discard unsaved changes?
+            </div>
+            <p className="text-xs text-zinc-400">
+              You have unsaved edits on this item. Closing now will discard those changes and hide any revealed fields.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardClose(false)}
+                className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+              >
+                Keep Editing
+              </button>
+              <button
+                type="button"
+                onClick={performClose}
+                className="rounded-lg border border-red-800 bg-red-950/70 px-3.5 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-900/70 cursor-pointer"
+              >
+                Discard &amp; Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

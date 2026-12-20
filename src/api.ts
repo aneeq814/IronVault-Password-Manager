@@ -18,6 +18,7 @@ import type {
   OfflineHibpReport,
   PassphraseGenOptions,
   PasswordGenOptions,
+  ScannedTotpAccount,
   TotpCodeInfo,
   TotpSetupConfirmDto,
   TotpSetupInitDto,
@@ -247,9 +248,15 @@ export const api = {
   previewTextAttachment: (itemId: string, attachmentId: string) =>
     invoke<string>("preview_text_attachment", { itemId, attachmentId }),
 
-  // --- Feature 3: Live TOTP Authenticator Dashboard ---
+  // --- Feature 3: Live TOTP Authenticator Dashboard & Offline QR Scanning ---
   getAuthenticatorEntries: () =>
     invoke<AuthenticatorEntryDto[]>("get_authenticator_entries"),
+  scanTotpQrScreen: () =>
+    invoke<ScannedTotpAccount[]>("scan_totp_qr_screen"),
+  scanTotpQrClipboard: () =>
+    invoke<ScannedTotpAccount[]>("scan_totp_qr_clipboard"),
+  scanTotpQrFile: (filePath: string) =>
+    invoke<ScannedTotpAccount[]>("scan_totp_qr_file", { filePath }),
 
   // --- Feature 4: Global Auto-Type ---
   getAutotypeCandidates: (windowTitle?: string | null) =>

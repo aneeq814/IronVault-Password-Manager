@@ -894,6 +894,7 @@ export default function App() {
                 {nav.kind === "authenticator" && (
                   <AuthenticatorView
                     onRequestReprompt={requestReprompt}
+                    onRefreshAll={refreshAll}
                     onToast={showToast}
                   />
                 )}
@@ -1113,6 +1114,11 @@ export default function App() {
                     sessionToken={status.media_session_token}
                     startInEdit={!!draftNewItem}
                     onSave={handleSaveItem}
+                    onClose={() => {
+                      setDraftNewItem(null);
+                      setSelectedId(null);
+                    }}
+                    disableEscapeClose={!!repromptReq || autotypeOpen || newMenuOpen}
                     onCancelNew={() => setDraftNewItem(null)}
                     onToggleFavorite={async (id) => {
                       await api.toggleFavorite(id);

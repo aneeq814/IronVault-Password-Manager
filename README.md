@@ -6,9 +6,9 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 
 [![Download IronVault for Windows](https://img.shields.io/badge/Download-IronVault_v1.2.0_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe)
 
-- **Windows 10/11 (64-bit) Installer:** [IronVault_1.2.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe) (1.76 MB)
+- **Windows 10/11 (64-bit) Installer:** [IronVault_1.2.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe) (2.01 MB)
 - **All Releases:** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases)
-- **SHA-256:** `52e557deb5ae29ae34cd3a5c8a35589aba11728e78cbb6b009ab9855b824b6d3`
+- **SHA-256:** `15f3d6f1bdda2d7b9e500fc9495972e714fae8d912d55843b569da03a364d7c6`
 
 ## Key Features
 
@@ -33,7 +33,7 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 ### Vault Management & Encrypted Media Vault
 - **Item Types**: Logins (with URLs, built-in TOTP generator, custom fields, password history, per-window Auto-Type rules, and two-channel obfuscation), Payment Cards, **Identities** (addresses, contact info, masked National ID/CNIC, Passport, Driver's License, Tax ID/SSN), Secure Notes, and Recovery/SSH Keys — all with shared **Custom Fields**
 - **Encrypted Document Attachments & In-App Preview**: attach arbitrary files (PDFs, `.pem`/`.p12` certs, IDs, up to 50 MB) to any item as AES-256-GCM `.ivatt` blobs with metadata AAD, and preview images, PDFs, and text/cert files securely in-app without writing decrypted temp files to disk
-- **Live TOTP Authenticator Dashboard**: dedicated sidebar tab displaying synchronized 30s countdown rings, instant search, protected copy, and `reprompt` masking
+- **Live TOTP Authenticator Dashboard & Offline QR Scanning**: dedicated sidebar tab displaying synchronized 30s countdown rings, instant search, protected copy, `reprompt` masking, and 100% offline QR scanning from live screen capture, clipboard screenshots (`Win+Shift+S` / `Ctrl+V`), or image files (supporting standard `otpauth://`, dark-mode QR, and Google Authenticator `otpauth-migration://` bulk export QR codes)
 - **Global Auto-Type (100% Offline)**: KeePass-style `Ctrl+Alt+A` hotkey capturing foreground window title, confirmation picker, per-window custom rules, optional two-channel obfuscation, modifier-release wait, and Unicode `SendInput` keystroke injection (`{USERNAME}{TAB}{PASSWORD}{TOTP}{ENTER}`)
 - **Fast Keyboard Shortcuts**: `ArrowUp`/`ArrowDown` navigation and `Ctrl+Shift+U/P/T/A` protected copy & Auto-Type shortcuts
 - **Encrypted Photos & Videos Vault**: dedicated media gallery with chunked **AES-256-GCM** encryption (`.ivblob` / `.ivthumb` sidecar store), zero-temp-file in-memory HTTP Range streaming for video seeking, fullscreen lightbox with zoom & video player, encrypted thumbnails, drag-and-drop import, optional delete-original-after-encrypting toggle, and folder/tag/favorite/trash support
