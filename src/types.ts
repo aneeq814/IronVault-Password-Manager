@@ -184,6 +184,39 @@ export interface VaultSettings {
   windows_hello_enabled: boolean;
   windows_hello_require_master_on_launch: boolean;
   access_log_enabled: boolean;
+  browser_integration_enabled?: boolean;
+}
+
+export interface BrowserHostInstallStatus {
+  host_name: string;
+  chromium_extension_id: string;
+  firefox_addon_id: string;
+  exe_path: string;
+  chromium_manifest_path: string;
+  firefox_manifest_path: string;
+  chrome_registered: boolean;
+  edge_registered: boolean;
+  brave_registered: boolean;
+  firefox_registered: boolean;
+  extra_chromium_ids: string[];
+}
+
+export interface BrowserPairedClientDto {
+  client_id: string;
+  name: string;
+  browser: string;
+  extension_id: string;
+  paired_at: string;
+  last_used_at: string;
+}
+
+export interface PendingPairRequestDto {
+  pending_id: string;
+  client_name: string;
+  browser: string;
+  extension_id: string;
+  verification_code: string;
+  expires_in_secs: number;
 }
 
 export interface HelloStatusDto {

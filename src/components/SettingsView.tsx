@@ -9,9 +9,11 @@ import {
   EyeOff,
   FileKey2,
   Fingerprint,
+  Globe,
   HardDrive,
   Keyboard,
   KeyRound,
+  Link2,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -25,6 +27,8 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  BrowserHostInstallStatus,
+  BrowserPairedClientDto,
   ChromeCsvPreview,
   DuplicateMode,
   HelloStatusDto,
@@ -59,6 +63,7 @@ export function SettingsView({
     windows_hello_enabled: false,
     windows_hello_require_master_on_launch: true,
     access_log_enabled: true,
+    browser_integration_enabled: false,
   };
 
   // Windows Security / Ergonomics local state
@@ -83,6 +88,15 @@ export function SettingsView({
   const [helloMasterPw, setHelloMasterPw] = useState("");
   const [helloTotpCode, setHelloTotpCode] = useState("");
   const [helloBusy, setHelloBusy] = useState(false);
+
+  // Offline Browser Extension Integration state
+  const [browserEnabled, setBrowserEnabled] = useState(
+    settings.browser_integration_enabled ?? false,
+  );
+  const [browserHostStatus, setBrowserHostStatus] = useState<BrowserHostInstallStatus | null>(null);
+  const [pairedClients, setPairedClients] = useState<BrowserPairedClientDto[]>([]);
+  const [extraExtIdInput, setExtraExtIdInput] = useState("");
+  const [browserBusy, setBrowserBusy] = useState(false);
 
   // Feature 5: Full .ivbackup Bundle + Restore state
   const [backupModalOpen, setBackupModalOpen] = useState(false);
@@ -139,6 +153,20 @@ export function SettingsView({
   }, [status.vault_path, status.settings?.windows_hello_enabled]);
 
   useEffect(() => {
+    void api
+      .getBrowserHostStatus()
+      .then((h) => {
+        setBrowserHostStatus(h);
+        setExtraExtIdInput(h.extra_chromium_ids.join(", "));
+      })
+      .catch(() => setBrowserHostStatus(null));
+    void api
+      .getPairedBrowserClients()
+      .then(setPairedClients)
+      .catch(() => setPairedClients([]));
+  }, [status.vault_path, status.settings?.browser_integration_enabled]);
+
+  useEffect(() => {
     const p = listen<ProgressEventDto>("backup-progress", (e) => {
       setBackupProgress(e.payload);
     });
@@ -179,6 +207,7 @@ export function SettingsView({
     setClipSecs(status.settings.clipboard_clear_secs);
     setLockOnTray(status.settings.lock_on_minimize_to_tray);
     setAccessLogEnabled(status.settings.access_log_enabled ?? true);
+    setBrowserEnabled(status.settings.browser_integration_enabled ?? false);
     setHotkey(status.settings.global_hotkey);
     setAutoTypeHotkey(status.settings.auto_type_hotkey);
     setAutoTypeDelayMs(status.settings.auto_type_delay_ms);
@@ -214,6 +243,8 @@ export function SettingsView({
           windows_hello_enabled: settings.windows_hello_enabled,
           windows_hello_require_master_on_launch: helloRequireLaunch,
           access_log_enabled: overrides?.access_log_enabled ?? accessLogEnabled,
+          browser_integration_enabled:
+            overrides?.browser_integration_enabled ?? browserEnabled,
         },
         null,
       );
@@ -228,6 +259,63 @@ export function SettingsView({
 
   const handleSaveGeneralSettings = async () => {
     await persistGeneralSettings();
+  };
+
+  // --- Browser Extension Integration Handlers ---
+
+  const handleToggleBrowserIntegration = async (enabled: boolean) => {
+    setBrowserEnabled(enabled);
+    await persistGeneralSettings(
+      { browser_integration_enabled: enabled },
+      enabled
+        ? "Offline Browser Extension Bridge enabled (Windows Named Pipe)"
+        : "Browser Extension Bridge disabled",
+    );
+  };
+
+  const handleInstallBrowserHosts = async () => {
+    setBrowserBusy(true);
+    try {
+      const extras = extraExtIdInput
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const next = await api.installBrowserHosts(extras);
+      setBrowserHostStatus(next);
+      onToast("Registered Chrome, Edge, Brave & Firefox Native Messaging hosts (HKCU)");
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setBrowserBusy(false);
+    }
+  };
+
+  const handleUninstallBrowserHosts = async () => {
+    setBrowserBusy(true);
+    try {
+      await api.uninstallBrowserHosts();
+      const next = await api.getBrowserHostStatus();
+      setBrowserHostStatus(next);
+      onToast("Removed browser Native Messaging host registrations");
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setBrowserBusy(false);
+    }
+  };
+
+  const handleRevokeBrowserClient = async (clientId: string, name: string) => {
+    setBrowserBusy(true);
+    try {
+      await api.revokePairedBrowserClient(clientId);
+      const next = await api.getPairedBrowserClients();
+      setPairedClients(next);
+      onToast(`Revoked paired browser extension "${name}"`);
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setBrowserBusy(false);
+    }
   };
 
   // --- Windows Hello Handlers ---
@@ -1074,6 +1162,186 @@ export function SettingsView({
                 <Fingerprint className="h-3.5 w-3.5" />
                 Enable Windows Hello
               </button>
+            )}
+          </div>
+        </section>
+
+        {/* 1C. Offline Browser Extension Bridge (Chrome / Edge / Brave / Firefox) */}
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10">
+                <Globe className="h-5 w-5 text-cyan-400" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  Local Browser Extension (Chrome / Edge / Firefox)
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  100% offline Windows Native Messaging pipes + AES-256-GCM pairing — zero cloud, zero open TCP ports.
+                </p>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                browserEnabled
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : "border-zinc-700 bg-zinc-800 text-zinc-400"
+              }`}
+            >
+              {browserEnabled ? "Bridge ON" : "Bridge OFF"}
+            </span>
+          </div>
+
+          <label className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 py-2.5 text-xs cursor-pointer select-none">
+            <span className="text-zinc-200 font-medium">
+              Enable Local Browser Extension Bridge (autofill logins, cards, identities, 2FA &amp; save prompt)
+            </span>
+            <input
+              type="checkbox"
+              checked={browserEnabled}
+              disabled={savingSettings}
+              onChange={(e) => void handleToggleBrowserIntegration(e.target.checked)}
+              className="h-4 w-4 accent-cyan-500 cursor-pointer"
+            />
+          </label>
+
+          {/* Native Messaging Host Registration Status */}
+          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-3.5 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-medium text-zinc-200 flex items-center gap-1.5">
+                <Link2 className="h-3.5 w-3.5 text-cyan-400" />
+                Windows Native Messaging Host Status (HKCU — No Admin Needed)
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                {(
+                  [
+                    ["Chrome", browserHostStatus?.chrome_registered],
+                    ["Edge", browserHostStatus?.edge_registered],
+                    ["Brave", browserHostStatus?.brave_registered],
+                    ["Firefox", browserHostStatus?.firefox_registered],
+                  ] as const
+                ).map(([label, ok]) => (
+                  <span
+                    key={label}
+                    className={`rounded-full border px-2 py-0.5 font-medium ${
+                      ok
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                        : "border-zinc-700 bg-zinc-900 text-zinc-500"
+                    }`}
+                  >
+                    {label}: {ok ? "Registered" : "Not set"}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-400">
+              <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5">
+                <span className="text-zinc-500 block">Fixed Chrome / Edge Extension ID</span>
+                <code className="font-mono text-zinc-200 selectable">
+                  {browserHostStatus?.chromium_extension_id ?? "jbhaijcndmfbikgfbkbbolahdafegefj"}
+                </code>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5">
+                <span className="text-zinc-500 block">Firefox Add-on ID</span>
+                <code className="font-mono text-zinc-200 selectable">
+                  {browserHostStatus?.firefox_addon_id ?? "ironvault-browser@ironvault.local"}
+                </code>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={extraExtIdInput}
+                onChange={(e) => setExtraExtIdInput(e.target.value)}
+                placeholder="Optional extra unpacked Chromium Extension IDs (comma-separated)"
+                className="flex-1 min-w-[220px] rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 focus:border-cyan-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={browserBusy}
+                onClick={() => void handleInstallBrowserHosts()}
+                className="rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
+              >
+                {browserBusy ? "Working…" : "Register Browser Hosts"}
+              </button>
+              <button
+                type="button"
+                disabled={browserBusy}
+                onClick={() => void handleUninstallBrowserHosts()}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+              >
+                Unregister
+              </button>
+            </div>
+
+            <p className="text-[11px] text-zinc-500 leading-relaxed">
+              <strong>Setup:</strong> 1) Enable the bridge above and click <strong>Register Browser Hosts</strong>.
+              2) In Chrome or Edge, open <code className="font-mono text-zinc-300">chrome://extensions</code> (or{" "}
+              <code className="font-mono text-zinc-300">edge://extensions</code>), enable <em>Developer mode</em>, and
+              click <strong>Load unpacked</strong> on the <code className="font-mono text-zinc-300">browser-extension/</code> folder
+              (in Firefox, load <code className="font-mono text-zinc-300">manifest.firefox.json</code> in{" "}
+              <code className="font-mono text-zinc-300">about:debugging</code>).
+              3) Click the IronVault extension icon and click <strong>Pair with IronVault</strong>.
+            </p>
+          </div>
+
+          {/* Paired Browser Extensions List */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-medium text-zinc-300">
+                Paired Browser Extensions ({pairedClients.length})
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void api
+                    .getPairedBrowserClients()
+                    .then(setPairedClients)
+                    .catch(() => {})
+                }
+                className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Refresh
+              </button>
+            </div>
+            {pairedClients.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-zinc-800 px-3 py-2.5 text-[11px] text-zinc-500">
+                No browser extensions paired yet. Pairing requires approving a 6-digit verification code in IronVault.
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {pairedClients.map((c) => (
+                  <div
+                    key={c.client_id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-zinc-200 truncate">
+                        {c.name}{" "}
+                        <span className="ml-1 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                          {c.browser}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-zinc-500">
+                        Paired {new Date(c.paired_at).toLocaleDateString()} • Last used{" "}
+                        {new Date(c.last_used_at).toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={browserBusy}
+                      onClick={() => void handleRevokeBrowserClient(c.client_id, c.name)}
+                      className="shrink-0 rounded-lg border border-red-900/70 bg-red-950/40 px-2.5 py-1 text-[11px] font-medium text-red-300 hover:bg-red-900/50 cursor-pointer"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </section>

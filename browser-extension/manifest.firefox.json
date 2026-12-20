@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "IronVault — Offline Password Manager",
+  "version": "1.2.0",
+  "description": "100% offline password, card, identity & 2FA autofill connected to local IronVault desktop via Windows Native Messaging.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ironvault-browser@ironvault.local",
+      "strict_min_version": "115.0"
+    }
+  },
+  "icons": {
+    "32": "icons/icon32.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "IronVault (Offline)",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icons/icon32.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "activeTab",
+    "tabs"
+  ],
+  "background": {
+    "scripts": ["crypto.js", "background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

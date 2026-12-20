@@ -28,9 +28,9 @@ use crate::totp::{
 };
 use crate::vault::{
     atomic_save_envelope, create_new_vault_file, load_configured_vault_path, read_envelope,
-    save_configured_vault_path, AccessLogEntry, AttachmentMeta, Folder, ItemData, LoginData,
-    MediaItem, PasswordHistoryEntry, VaultError, VaultItem, VaultPayload, VaultSettings,
-    MAX_PASSWORD_HISTORY,
+    save_configured_vault_path, AccessLogEntry, AttachmentMeta, BrowserPairedClient, Folder,
+    ItemData, LoginData, MediaItem, PasswordHistoryEntry, VaultError, VaultItem, VaultPayload,
+    VaultSettings, MAX_PASSWORD_HISTORY,
 };
 use crate::windows_hello::{
     check_windows_hello_availability, delete_hello_blob, read_hello_disk_file,
@@ -1177,6 +1177,50 @@ impl VaultManager {
         let _ = item_title;
         let _ = self.persist_unlocked_vault();
         Ok(REPROMPT_GRANT_SECS)
+    }
+
+    // --- Paired Offline Browser Extension Clients ---
+
+    pub fn get_paired_browser_clients(&self) -> Result<Vec<BrowserPairedClient>, AuthError> {
+        let session = self.require_unlocked()?;
+        Ok(session.payload.browser_clients.clone())
+    }
+
+    pub fn add_paired_browser_client(&mut self, client: BrowserPairedClient) -> Result<(), AuthError> {
+        let desc = format!("Paired browser extension \"{}\" ({})", client.name, client.browser);
+        {
+            let session = self.require_unlocked_mut()?;
+            session.payload.browser_clients.push(client);
+            session.payload.push_access_log("browser_paired", desc, true);
+        }
+        self.persist_unlocked_vault()?;
+        Ok(())
+    }
+
+    pub fn revoke_paired_browser_client(&mut self, client_id: &str) -> Result<(), AuthError> {
+        let removed_name = {
+            let session = self.require_unlocked_mut()?;
+            let found = session
+                .payload
+                .browser_clients
+                .iter()
+                .find(|c| c.client_id == client_id)
+                .map(|c| c.name.clone())
+                .ok_or(AuthError::ItemNotFound)?;
+            session
+                .payload
+                .browser_clients
+                .retain(|c| c.client_id != client_id);
+            session.payload.push_access_log(
+                "browser_revoked",
+                format!("Revoked paired browser extension \"{}\"", found),
+                true,
+            );
+            found
+        };
+        let _ = removed_name;
+        self.persist_unlocked_vault()?;
+        Ok(())
     }
 
     // --- Encrypted Local Access & Security Log ---

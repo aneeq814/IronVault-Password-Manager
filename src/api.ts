@@ -5,6 +5,8 @@ import type {
   AutoTypeCandidateDto,
   BackupCreateSummary,
   BackupRestoreSummary,
+  BrowserHostInstallStatus,
+  BrowserPairedClientDto,
   CapturedWindow,
   ChromeCsvCommitResult,
   ChromeCsvPreview,
@@ -18,6 +20,7 @@ import type {
   OfflineHibpReport,
   PassphraseGenOptions,
   PasswordGenOptions,
+  PendingPairRequestDto,
   ScannedTotpAccount,
   TotpCodeInfo,
   TotpSetupConfirmDto,
@@ -313,4 +316,23 @@ export const api = {
     }),
   retryShredCsv: (filePath: string) =>
     invoke<void>("retry_shred_csv", { filePath }),
+
+  // --- Offline Local Browser Extension Bridge (Native Messaging) ---
+  getBrowserHostStatus: () =>
+    invoke<BrowserHostInstallStatus>("get_browser_host_status"),
+  installBrowserHosts: (extraChromiumIds: string[] = []) =>
+    invoke<BrowserHostInstallStatus>("install_browser_hosts", {
+      extraChromiumIds,
+    }),
+  uninstallBrowserHosts: () => invoke<void>("uninstall_browser_hosts"),
+  getPairedBrowserClients: () =>
+    invoke<BrowserPairedClientDto[]>("get_paired_browser_clients"),
+  revokePairedBrowserClient: (clientId: string) =>
+    invoke<void>("revoke_paired_browser_client", { clientId }),
+  getPendingBrowserPairRequests: () =>
+    invoke<PendingPairRequestDto[]>("get_pending_browser_pair_requests"),
+  approveBrowserPair: (pendingId: string) =>
+    invoke<BrowserPairedClientDto>("approve_browser_pair", { pendingId }),
+  denyBrowserPair: (pendingId: string) =>
+    invoke<void>("deny_browser_pair", { pendingId }),
 };

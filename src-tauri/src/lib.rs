@@ -3,6 +3,7 @@ pub mod audit;
 pub mod auth;
 pub mod autotype;
 pub mod backup;
+pub mod browser_bridge;
 pub mod commands;
 pub mod crypto;
 pub mod generator;
@@ -22,11 +23,15 @@ use tauri::http::{header, Response, StatusCode};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 use crate::attachments::decrypt_attachment_bytes;
 use crate::auth::VaultManager;
 use crate::autotype::{capture_foreground_window, CapturedWindow};
+use crate::browser_bridge::{
+    is_native_messaging_invocation, run_native_messaging_proxy_main, spawn_browser_bridge_server,
+    BridgeCallbacks, BrowserBridgeState,
+};
 use crate::commands::{
     apply_window_screen_shield, lock_vault_and_notify, register_global_hotkeys,
     summon_main_window_for_search, AppState,
@@ -52,6 +57,14 @@ fn empty_media_response(status: StatusCode) -> Response<Vec<u8>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // If Chrome, Edge, Brave, or Firefox launched ironvault.exe as a Native Messaging host,
+    // run the lightweight headless stdio <-> Named Pipe proxy immediately (no GUI, no tray, no mutex).
+    let cli_args: Vec<String> = std::env::args().collect();
+    if is_native_messaging_invocation(&cli_args) {
+        let code = run_native_messaging_proxy_main();
+        std::process::exit(code);
+    }
+
     // Enforce single instance BEFORE starting Tauri or creating any window/tray icon.
     // If IronVault is already running (even hidden in the tray), wake it up and exit immediately.
     let _single_instance_guard = match acquire_single_instance_or_wake() {
@@ -62,18 +75,21 @@ pub fn run() {
     let vault_arc = Arc::new(Mutex::new(VaultManager::new()));
     let last_ext_arc: Arc<Mutex<Option<CapturedWindow>>> = Arc::new(Mutex::new(None));
     let pending_at_arc: Arc<Mutex<Option<CapturedWindow>>> = Arc::new(Mutex::new(None));
+    let browser_bridge_arc = Arc::new(Mutex::new(BrowserBridgeState::default()));
 
     let vault_for_setup = Arc::clone(&vault_arc);
     let vault_for_window = Arc::clone(&vault_arc);
     let vault_for_media = Arc::clone(&vault_arc);
     let last_ext_for_setup = Arc::clone(&last_ext_arc);
     let pending_at_for_setup = Arc::clone(&pending_at_arc);
+    let bridge_for_setup = Arc::clone(&browser_bridge_arc);
 
     tauri::Builder::default()
         .manage(AppState {
             vault: vault_arc,
             last_external_window: last_ext_arc,
             pending_autotype_window: pending_at_arc,
+            browser_bridge: browser_bridge_arc,
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -376,7 +392,31 @@ pub fn run() {
                 }),
             );
 
-            // 5. Spawn OS-level idle timeout auto-lock + external foreground window tracker
+            // 5. Spawn local Windows Named Pipe server for 100% offline Browser Extension Native Messaging
+            let bridge_wake_handle = handle.clone();
+            let bridge_pair_handle = handle.clone();
+            let bridge_update_handle = handle.clone();
+            spawn_browser_bridge_server(
+                Arc::clone(&vault_for_setup),
+                Arc::clone(&bridge_for_setup),
+                BridgeCallbacks {
+                    on_wake: Arc::new(move || {
+                        if let Some(window) = bridge_wake_handle.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }),
+                    on_pair_request: Arc::new(move |dto| {
+                        let _ = bridge_pair_handle.emit("browser-pair-request", dto);
+                    }),
+                    on_vault_updated: Arc::new(move || {
+                        let _ = bridge_update_handle.emit("vault-updated", ());
+                    }),
+                },
+            );
+
+            // 6. Spawn OS-level idle timeout auto-lock + external foreground window tracker
             let idle_handle = handle.clone();
             let idle_vault = Arc::clone(&vault_for_setup);
             let ext_win_tracker = Arc::clone(&last_ext_for_setup);
@@ -531,6 +571,14 @@ pub fn run() {
             commands::scan_totp_qr_screen,
             commands::scan_totp_qr_clipboard,
             commands::scan_totp_qr_file,
+            commands::get_browser_host_status,
+            commands::install_browser_hosts,
+            commands::uninstall_browser_hosts,
+            commands::get_paired_browser_clients,
+            commands::revoke_paired_browser_client,
+            commands::get_pending_browser_pair_requests,
+            commands::approve_browser_pair,
+            commands::deny_browser_pair,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IronVault");

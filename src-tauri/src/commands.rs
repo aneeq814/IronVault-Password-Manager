@@ -27,6 +27,11 @@ use crate::backup::{
     create_full_backup_bundle_with_progress, verify_and_restore_backup_bundle_with_progress,
     BackupCreateSummary, BackupRestoreSummary, ProgressEventDto,
 };
+use crate::browser_bridge::{
+    get_browser_host_status as query_browser_host_status, install_native_messaging_hosts,
+    uninstall_native_messaging_hosts, BrowserBridgeState, BrowserHostInstallStatus,
+    BrowserPairedClientDto, PendingPairRequestDto,
+};
 use crate::crypto::generate_keyfile_bytes;
 use crate::generator::{
     generate_passphrase, generate_password, GeneratedSecret, PassphraseGenOptions,
@@ -57,6 +62,7 @@ pub struct AppState {
     pub vault: Arc<Mutex<VaultManager>>,
     pub last_external_window: Arc<Mutex<Option<CapturedWindow>>>,
     pub pending_autotype_window: Arc<Mutex<Option<CapturedWindow>>>,
+    pub browser_bridge: Arc<Mutex<BrowserBridgeState>>,
 }
 
 pub fn lock_vault_and_notify(app: &AppHandle, state: &Arc<Mutex<VaultManager>>, reason: &str) {
@@ -1492,4 +1498,90 @@ pub fn scan_totp_qr_file(
         }
     }
     scan_totp_qr_from_file(&PathBuf::from(file_path)).map_err(|e| e.to_string())
+}
+
+// --- Offline Browser Extension Native Messaging Bridge Commands ---
+
+#[tauri::command]
+pub fn get_browser_host_status() -> Result<BrowserHostInstallStatus, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(query_browser_host_status(&exe))
+}
+
+#[tauri::command]
+pub fn install_browser_hosts(
+    state: State<'_, AppState>,
+    extra_chromium_ids: Vec<String>,
+) -> Result<BrowserHostInstallStatus, String> {
+    {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !mgr.is_unlocked() {
+            return Err("Unlock IronVault before registering browser native messaging hosts".into());
+        }
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    install_native_messaging_hosts(&exe, &extra_chromium_ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn uninstall_browser_hosts(state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !mgr.is_unlocked() {
+            return Err("Vault is locked".into());
+        }
+    }
+    uninstall_native_messaging_hosts().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_paired_browser_clients(
+    state: State<'_, AppState>,
+) -> Result<Vec<BrowserPairedClientDto>, String> {
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    let clients = mgr.get_paired_browser_clients().map_err(|e| e.to_string())?;
+    Ok(clients.iter().map(BrowserPairedClientDto::from).collect())
+}
+
+#[tauri::command]
+pub fn revoke_paired_browser_client(
+    state: State<'_, AppState>,
+    client_id: String,
+) -> Result<(), String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.revoke_paired_browser_client(&client_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_pending_browser_pair_requests(
+    state: State<'_, AppState>,
+) -> Result<Vec<PendingPairRequestDto>, String> {
+    {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !mgr.is_unlocked() {
+            return Ok(vec![]);
+        }
+    }
+    let mut bridge = state.browser_bridge.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(bridge.list_pending_pairs())
+}
+
+#[tauri::command]
+pub fn approve_browser_pair(
+    state: State<'_, AppState>,
+    pending_id: String,
+) -> Result<BrowserPairedClientDto, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bridge = state.browser_bridge.lock().unwrap_or_else(|e| e.into_inner());
+    bridge.approve_pair(&pending_id, &mut mgr)
+}
+
+#[tauri::command]
+pub fn deny_browser_pair(
+    state: State<'_, AppState>,
+    pending_id: String,
+) -> Result<(), String> {
+    let mut bridge = state.browser_bridge.lock().unwrap_or_else(|e| e.into_inner());
+    bridge.deny_pair(&pending_id)
 }

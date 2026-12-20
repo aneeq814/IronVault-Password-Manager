@@ -43,6 +43,7 @@ import type {
   Folder,
   ItemData,
   MediaItem,
+  PendingPairRequestDto,
   VaultItem,
   VaultStatusDto,
 } from "./types";
@@ -178,6 +179,8 @@ export default function App() {
   const [autotypeTarget, setAutotypeTarget] = useState<CapturedWindow | null>(null);
   const [queuedAutotypeTarget, setQueuedAutotypeTarget] = useState<CapturedWindow | null>(null);
   const [hasQueuedAutotype, setHasQueuedAutotype] = useState(false);
+  const [pendingPairReq, setPendingPairReq] = useState<PendingPairRequestDto | null>(null);
+  const [pairDecisionBusy, setPairDecisionBusy] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -202,6 +205,7 @@ export default function App() {
     setNewMenuOpen(false);
     setRepromptReq(null);
     setAutotypeOpen(false);
+    setPendingPairReq(null);
   }, []);
 
   const requestReprompt = useCallback(
@@ -287,12 +291,27 @@ export default function App() {
       },
     );
 
+    const unlistenPairPromise = listen<PendingPairRequestDto>(
+      "browser-pair-request",
+      (event) => {
+        if (event.payload) {
+          setPendingPairReq(event.payload);
+        }
+      },
+    );
+
+    const unlistenVaultUpdatedPromise = listen("vault-updated", () => {
+      void refreshAll();
+    });
+
     return () => {
       void unlistenLockPromise.then((fn) => fn());
       void unlistenSummonPromise.then((fn) => fn());
       void unlistenAutotypePromise.then((fn) => fn());
+      void unlistenPairPromise.then((fn) => fn());
+      void unlistenVaultUpdatedPromise.then((fn) => fn());
     };
-  }, [wipeUiSecrets, showToast]);
+  }, [wipeUiSecrets, showToast, refreshAll]);
 
   // If Global Auto-Type was triggered while locked, open picker immediately once unlocked
   useEffect(() => {
@@ -1118,7 +1137,7 @@ export default function App() {
                       setDraftNewItem(null);
                       setSelectedId(null);
                     }}
-                    disableEscapeClose={!!repromptReq || autotypeOpen || newMenuOpen}
+                    disableEscapeClose={!!repromptReq || autotypeOpen || newMenuOpen || !!pendingPairReq}
                     onCancelNew={() => setDraftNewItem(null)}
                     onToggleFavorite={async (id) => {
                       await api.toggleFavorite(id);
@@ -1180,6 +1199,86 @@ export default function App() {
           }}
           onCancel={() => setRepromptReq(null)}
         />
+      )}
+
+      {/* Browser Extension Pairing Approval Modal */}
+      {pendingPairReq && status?.state === "unlocked" && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-cyan-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <ShieldCheck className="h-4 w-4 text-cyan-400" />
+              Pair Browser Extension (Offline Pipe)
+            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              A local browser extension wants to pair with your IronVault over Windows Native Messaging. Verify that the 6-digit code below matches the code shown in your browser popup before approving:
+            </p>
+            <div className="rounded-xl border border-cyan-500/30 bg-zinc-950 p-4 text-center space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                Verification Code
+              </div>
+              <div className="font-mono text-3xl font-bold tracking-widest text-cyan-300">
+                {pendingPairReq.verification_code}
+              </div>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs space-y-1">
+              <div className="flex justify-between gap-2">
+                <span className="text-zinc-500">Client:</span>
+                <span className="font-medium text-zinc-200">{pendingPairReq.client_name}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-zinc-500">Browser:</span>
+                <span className="font-mono text-zinc-300">{pendingPairReq.browser}</span>
+              </div>
+              {pendingPairReq.extension_id && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-zinc-500">Extension ID:</span>
+                  <span className="font-mono text-[11px] text-zinc-400 truncate">
+                    {pendingPairReq.extension_id}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={pairDecisionBusy}
+                onClick={async () => {
+                  setPairDecisionBusy(true);
+                  try {
+                    await api.denyBrowserPair(pendingPairReq.pending_id);
+                    setPendingPairReq(null);
+                    showToast("Denied browser extension pairing request");
+                  } finally {
+                    setPairDecisionBusy(false);
+                  }
+                }}
+                className="rounded-lg border border-red-900/70 bg-red-950/40 px-3.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/50 cursor-pointer"
+              >
+                Deny
+              </button>
+              <button
+                type="button"
+                disabled={pairDecisionBusy}
+                onClick={async () => {
+                  setPairDecisionBusy(true);
+                  try {
+                    const paired = await api.approveBrowserPair(pendingPairReq.pending_id);
+                    setPendingPairReq(null);
+                    await refreshAll();
+                    showToast(`Paired "${paired.name}" cleanly with AES-256-GCM`);
+                  } catch (e) {
+                    showToast(String(e), "error");
+                  } finally {
+                    setPairDecisionBusy(false);
+                  }
+                }}
+                className="rounded-lg bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
+              >
+                {pairDecisionBusy ? "Approving…" : "Approve Pairing"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Toast Notification Pill */}

@@ -334,6 +334,18 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct BrowserPairedClient {
+    pub client_id: String,
+    pub name: String,
+    pub browser: String,
+    pub extension_id: String,
+    /// Base64-encoded 256-bit AES-GCM pairing key (encrypted at rest inside `.vault`, zeroized on lock).
+    pub shared_key_b64: String,
+    pub paired_at: String,
+    pub last_used_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VaultSettings {
     pub idle_timeout_secs: u64,
@@ -351,6 +363,8 @@ pub struct VaultSettings {
     pub windows_hello_require_master_on_launch: bool,
     #[serde(default = "default_true")]
     pub access_log_enabled: bool,
+    #[serde(default)]
+    pub browser_integration_enabled: bool,
 }
 
 impl Default for VaultSettings {
@@ -366,6 +380,7 @@ impl Default for VaultSettings {
             windows_hello_enabled: false,
             windows_hello_require_master_on_launch: true,
             access_log_enabled: true,
+            browser_integration_enabled: false,
         }
     }
 }
@@ -380,6 +395,8 @@ pub struct VaultPayload {
     pub settings: VaultSettings,
     #[serde(default)]
     pub access_log: Vec<AccessLogEntry>,
+    #[serde(default)]
+    pub browser_clients: Vec<BrowserPairedClient>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -407,6 +424,7 @@ impl VaultPayload {
             recovery_codes: Vec::new(),
             settings: VaultSettings::default(),
             access_log: Vec::new(),
+            browser_clients: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
         }
