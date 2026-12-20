@@ -40,7 +40,8 @@ mod win_impl {
     use std::ptr;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{
-        GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+        CloseHandle, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HANDLE, HGLOBAL, HINSTANCE,
+        HWND, LPARAM, LRESULT, WPARAM,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
@@ -53,17 +54,83 @@ mod win_impl {
         WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
     };
     use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
-        SetWindowDisplayAffinity, TranslateMessage, HWND_MESSAGE, MSG, PBT_APMSUSPEND,
-        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_POWERBROADCAST,
-        WM_WTSSESSION_CHANGE, WNDCLASSW, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT,
-        WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
+        AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW,
+        GetMessageW, PostMessageW, RegisterClassW, SetWindowDisplayAffinity, TranslateMessage,
+        ASFW_ANY, HWND_MESSAGE, MSG, PBT_APMSUSPEND, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW,
+        WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
     };
 
+    const WM_IRONVAULT_WAKE: u32 = WM_APP + 42;
+    const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\IronVault_SingleInstance_Mutex_v1";
+
     type LockCallback = Arc<dyn Fn(&'static str) + Send + Sync>;
+    type WakeCallback = Arc<dyn Fn() + Send + Sync>;
     static SESSION_LOCK_CALLBACK: OnceLock<LockCallback> = OnceLock::new();
+    static WAKE_INSTANCE_CALLBACK: OnceLock<WakeCallback> = OnceLock::new();
+
+    pub struct WinSingleInstanceGuard {
+        handle: HANDLE,
+    }
+
+    impl Drop for WinSingleInstanceGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+
+    /// Acquires a named Win32 mutex for single-instance enforcement.
+    /// Returns `Some(guard)` if this process is the primary instance, or `None` if already held.
+    pub fn try_acquire_named_mutex(name: &str) -> Option<WinSingleInstanceGuard> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let handle = match CreateMutexW(None, false, PCWSTR(wide.as_ptr())) {
+                Ok(h) => h,
+                Err(_) => return None,
+            };
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(handle);
+                return None;
+            }
+            Some(WinSingleInstanceGuard { handle })
+        }
+    }
+
+    /// Signals the already-running IronVault instance to unminimize/show and focus its main window.
+    pub fn signal_existing_instance_to_wake() {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            for _ in 0..10 {
+                if let Ok(hwnd) = FindWindowExW(
+                    HWND_MESSAGE,
+                    None,
+                    w!("IronVaultSessionMonitorClass"),
+                    w!("IronVaultSessionMonitor"),
+                ) {
+                    if !hwnd.0.is_null() {
+                        let _ = PostMessageW(hwnd, WM_IRONVAULT_WAKE, WPARAM(0), LPARAM(0));
+                        return;
+                    }
+                }
+                thread::sleep(Duration::from_millis(80));
+            }
+        }
+    }
+
+    pub fn acquire_single_instance_or_wake() -> Option<WinSingleInstanceGuard> {
+        match try_acquire_named_mutex(SINGLE_INSTANCE_MUTEX_NAME) {
+            Some(guard) => Some(guard),
+            None => {
+                signal_existing_instance_to_wake();
+                None
+            }
+        }
+    }
 
     fn open_clipboard_with_retry() -> Result<(), WindowsSecError> {
         for _ in 0..8 {
@@ -245,15 +312,25 @@ mod win_impl {
                     }
                 }
             }
+            WM_IRONVAULT_WAKE => {
+                if let Some(cb) = WAKE_INSTANCE_CALLBACK.get() {
+                    cb();
+                }
+            }
             _ => {}
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
     /// Spawns a dedicated background thread with a hidden `HWND_MESSAGE` window registered via
-    /// `WTSRegisterSessionNotification` to auto-lock IronVault on Win+L, user switch, or sleep/hibernate.
-    pub fn spawn_session_lock_listener(on_lock: Arc<dyn Fn(&'static str) + Send + Sync>) {
+    /// `WTSRegisterSessionNotification` to auto-lock IronVault on Win+L, user switch, or sleep/hibernate,
+    /// and to receive single-instance wake-up signals from secondary launches.
+    pub fn spawn_session_lock_listener(
+        on_lock: Arc<dyn Fn(&'static str) + Send + Sync>,
+        on_wake: Arc<dyn Fn() + Send + Sync>,
+    ) {
         let _ = SESSION_LOCK_CALLBACK.set(on_lock);
+        let _ = WAKE_INSTANCE_CALLBACK.set(on_wake);
         thread::spawn(|| unsafe {
             let hmodule = match GetModuleHandleW(None) {
                 Ok(h) => HINSTANCE(h.0),
@@ -375,11 +452,54 @@ pub fn get_system_idle_secs() -> u64 {
     }
 }
 
-pub fn spawn_session_lock_listener(on_lock: Arc<dyn Fn(&'static str) + Send + Sync>) {
+/// Process-wide single-instance guard. Keeping this alive prevents a second IronVault window
+/// or duplicate system tray icon from opening.
+pub struct SingleInstanceGuard {
     #[cfg(windows)]
-    win_impl::spawn_session_lock_listener(on_lock);
+    _inner: win_impl::WinSingleInstanceGuard,
+}
+
+/// Attempts to acquire the global IronVault single-instance lock.
+/// If IronVault is already running, wakes up the existing window and returns `None`.
+pub fn acquire_single_instance_or_wake() -> Option<SingleInstanceGuard> {
+    #[cfg(windows)]
+    {
+        win_impl::acquire_single_instance_or_wake().map(|inner| SingleInstanceGuard { _inner: inner })
+    }
     #[cfg(not(windows))]
     {
-        let _ = on_lock;
+        Some(SingleInstanceGuard {})
+    }
+}
+
+pub fn spawn_session_lock_listener(
+    on_lock: Arc<dyn Fn(&'static str) + Send + Sync>,
+    on_wake: Arc<dyn Fn() + Send + Sync>,
+) {
+    #[cfg(windows)]
+    win_impl::spawn_session_lock_listener(on_lock, on_wake);
+    #[cfg(not(windows))]
+    {
+        let _ = (on_lock, on_wake);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::win_impl::try_acquire_named_mutex;
+
+    #[test]
+    fn test_single_instance_mutex_blocks_second_acquire_until_dropped() {
+        let name = format!("Local\\IronVault_Test_SingleInstance_{}", uuid::Uuid::new_v4());
+        let first = try_acquire_named_mutex(&name);
+        assert!(first.is_some(), "first instance must acquire mutex");
+
+        let second = try_acquire_named_mutex(&name);
+        assert!(second.is_none(), "second instance must be blocked while first is active");
+
+        drop(first);
+
+        let third = try_acquire_named_mutex(&name);
+        assert!(third.is_some(), "mutex must be acquirable again after first exits");
     }
 }

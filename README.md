@@ -8,7 +8,7 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 
 - **Windows 10/11 (64-bit) Installer:** [IronVault_1.0.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.0.0/IronVault_1.0.0_x64-setup.exe) (1.60 MB)
 - **All Releases:** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases)
-- **SHA-256:** `5a62cbf5733795134fa9d85a09bc4ea99f53bb37cbef9b24cada81cff4d7fa0d`
+- **SHA-256:** `bd22cd9a7da6c66520b9e3fdc95a3ed78c09ba05196f31149b42828bde6d1767`
 
 ## Key Features
 
@@ -25,7 +25,7 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 - **Auto-Lock Monitors**: automatically locks on Windows session lock (`Win+L`), user switch, sleep/hibernate, OS-level idle timeout, or minimize to tray
 - **Auto-Clearing Clipboard**: automatically clears copied secrets after a configurable timeout
 - **Strict CSP**: external network connections disabled (local Tauri IPC & encrypted media protocol only) for true offline operation
-- **System Tray & Global Hotkey**: summon quickly via `Ctrl+Alt+Space` (configurable) or system tray
+- **System Tray, Single-Instance & Global Hotkey**: enforces a single running instance (re-launching wakes and focuses the existing window without duplicate tray icons), plus quick summon via `Ctrl+Alt+Space` (configurable) or system tray
 
 ### Vault Management & Encrypted Media Vault
 - **Item Types**: Logins (with URLs, built-in TOTP generator, custom fields, and password history), Payment Cards, Secure Notes, and Recovery Keys

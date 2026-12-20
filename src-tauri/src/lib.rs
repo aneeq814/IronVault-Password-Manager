@@ -27,7 +27,9 @@ use crate::commands::{
 use crate::media::{
     decrypt_media_range, parse_http_range, read_media_header, MediaVariant,
 };
-use crate::windows_sec::{get_system_idle_secs, spawn_session_lock_listener};
+use crate::windows_sec::{
+    acquire_single_instance_or_wake, get_system_idle_secs, spawn_session_lock_listener,
+};
 
 const MAX_STREAM_WINDOW_BYTES: u64 = 4 * 1024 * 1024; // 4 MiB per open-ended HTTP Range
 const MAX_FULL_NON_RANGE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB cap for non-range responses
@@ -43,6 +45,13 @@ fn empty_media_response(status: StatusCode) -> Response<Vec<u8>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Enforce single instance BEFORE starting Tauri or creating any window/tray icon.
+    // If IronVault is already running (even hidden in the tray), wake it up and exit immediately.
+    let _single_instance_guard = match acquire_single_instance_or_wake() {
+        Some(guard) => guard,
+        None => return,
+    };
+
     let vault_arc = Arc::new(Mutex::new(VaultManager::new()));
     let vault_for_setup = Arc::clone(&vault_arc);
     let vault_for_window = Arc::clone(&vault_arc);
@@ -291,12 +300,18 @@ pub fn run() {
             }
             let _ = tray_builder.build(app)?;
 
-            // 4. Spawn Windows session lock (Win+L), user switch, and sleep/hibernate monitor
+            // 4. Spawn Windows session lock (Win+L), user switch, sleep/hibernate, and single-instance wake monitor
             let session_handle = handle.clone();
             let session_vault = Arc::clone(&vault_for_setup);
-            spawn_session_lock_listener(Arc::new(move |reason| {
-                lock_vault_and_notify(&session_handle, &session_vault, reason);
-            }));
+            let wake_handle = handle.clone();
+            spawn_session_lock_listener(
+                Arc::new(move |reason| {
+                    lock_vault_and_notify(&session_handle, &session_vault, reason);
+                }),
+                Arc::new(move || {
+                    summon_main_window_for_search(&wake_handle);
+                }),
+            );
 
             // 5. Spawn OS-level idle timeout auto-lock monitor
             let idle_handle = handle.clone();
