@@ -7,10 +7,21 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use zeroize::Zeroizing;
 
+use crate::attachments::{
+    delete_attachment_blob, encrypt_file_to_attachment, export_attachment_to_file,
+};
 use crate::audit::{run_vault_health_audit, VaultHealthReport};
 use crate::auth::{
-    KeyfileChangeAction, TotpSetupConfirmDto, TotpSetupInitDto, UnlockStepResult, VaultManager,
-    VaultStatusDto,
+    AuthenticatorEntryDto, KeyfileChangeAction, TotpSetupConfirmDto, TotpSetupInitDto,
+    UnlockStepResult, VaultManager, VaultStatusDto,
+};
+use crate::autotype::{
+    capture_foreground_window, focus_and_inject_autotype, parse_autotype_sequence,
+    resolve_autotype_actions, AutoTypeCandidateDto, CapturedWindow, DEFAULT_AUTOTYPE_SEQUENCE,
+};
+use crate::backup::{
+    create_full_backup_bundle, verify_and_restore_backup_bundle, BackupCreateSummary,
+    BackupRestoreSummary,
 };
 use crate::crypto::generate_keyfile_bytes;
 use crate::generator::{
@@ -19,7 +30,8 @@ use crate::generator::{
 };
 use crate::import_export::{
     export_encrypted_vault_backup, export_password_protected_json, parse_bitwarden_csv,
-    parse_bitwarden_json, parse_keepass_csv,
+    parse_bitwarden_json, parse_keepass_csv, ChromeCsvCommitResult, ChromeCsvPreview,
+    DuplicateMode,
 };
 use crate::media::{
     delete_media_blobs, detect_media_type, encrypt_bytes_to_variant, encrypt_file_to_blob,
@@ -27,6 +39,7 @@ use crate::media::{
 };
 use crate::totp::{compute_item_totp, TotpCodeInfo};
 use crate::vault::{Folder, MediaItem, VaultItem, VaultSettings};
+use crate::windows_hello::HelloStatusDto;
 use crate::windows_sec::{
     clear_clipboard_if_owned, copy_secret_to_clipboard, set_window_screen_shield,
 };
@@ -35,6 +48,8 @@ use serde::{Deserialize, Serialize};
 
 pub struct AppState {
     pub vault: Arc<Mutex<VaultManager>>,
+    pub last_external_window: Arc<Mutex<Option<CapturedWindow>>>,
+    pub pending_autotype_window: Arc<Mutex<Option<CapturedWindow>>>,
 }
 
 pub fn lock_vault_and_notify(app: &AppHandle, state: &Arc<Mutex<VaultManager>>, reason: &str) {
@@ -76,29 +91,75 @@ pub fn summon_main_window_for_search(app: &AppHandle) {
     }
 }
 
-pub fn register_global_hotkey(app: &AppHandle, hotkey_str: &str) -> Result<(), String> {
+fn parse_shortcut_str(hotkey_str: &str) -> Result<Shortcut, String> {
+    let normalized = hotkey_str
+        .trim()
+        .replace("Ctrl+", "Control+")
+        .replace("ctrl+", "Control+");
+    normalized
+        .parse()
+        .map_err(|_| format!("Invalid global hotkey: {}", hotkey_str))
+}
+
+pub fn register_global_hotkeys(
+    app: &AppHandle,
+    summon_hotkey: &str,
+    autotype_hotkey: &str,
+    pending_autotype_window: Arc<Mutex<Option<CapturedWindow>>>,
+) -> Result<(), String> {
+    let summon_trimmed = summon_hotkey.trim();
+    let autotype_trimmed = autotype_hotkey.trim();
+
+    if !summon_trimmed.is_empty()
+        && !autotype_trimmed.is_empty()
+        && summon_trimmed.eq_ignore_ascii_case(autotype_trimmed)
+    {
+        return Err(
+            "Global Search hotkey and Global Auto-Type hotkey cannot be identical".to_string(),
+        );
+    }
+
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    let trimmed = hotkey_str.trim();
-    if trimmed.is_empty() {
-        return Ok(());
+    if !summon_trimmed.is_empty() {
+        let shortcut = parse_shortcut_str(summon_trimmed)?;
+        let app_clone = app.clone();
+        gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                summon_main_window_for_search(&app_clone);
+            }
+        })
+        .map_err(|e| format!("Failed to register global hotkey '{}': {}", summon_hotkey, e))?;
     }
 
-    let normalized = trimmed
-        .replace("Ctrl+", "Control+")
-        .replace("ctrl+", "Control+");
-    let shortcut: Shortcut = normalized
-        .parse()
-        .map_err(|_| format!("Invalid global hotkey: {}", hotkey_str))?;
-
-    let app_clone = app.clone();
-    gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
-        if event.state == ShortcutState::Pressed {
-            summon_main_window_for_search(&app_clone);
-        }
-    })
-    .map_err(|e| format!("Failed to register global hotkey '{}': {}", hotkey_str, e))?;
+    if !autotype_trimmed.is_empty() {
+        let shortcut = parse_shortcut_str(autotype_trimmed)?;
+        let app_clone = app.clone();
+        let pending_clone = Arc::clone(&pending_autotype_window);
+        gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                // Capture active target window BEFORE surfacing IronVault!
+                let captured = capture_foreground_window();
+                {
+                    let mut p = pending_clone.lock().unwrap_or_else(|e| e.into_inner());
+                    *p = captured.clone();
+                }
+                if let Some(window) = app_clone.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+                let _ = app_clone.emit("autotype-triggered", captured);
+            }
+        })
+        .map_err(|e| {
+            format!(
+                "Failed to register Auto-Type hotkey '{}': {}",
+                autotype_hotkey, e
+            )
+        })?;
+    }
 
     Ok(())
 }
@@ -158,7 +219,12 @@ pub fn create_vault(
     };
     if let Some(ref s) = status.settings {
         let _ = apply_window_screen_shield(&app, s.screen_shield_enabled);
-        let _ = register_global_hotkey(&app, &s.global_hotkey);
+        let _ = register_global_hotkeys(
+            &app,
+            &s.global_hotkey,
+            &s.auto_type_hotkey,
+            Arc::clone(&state.pending_autotype_window),
+        );
     }
     Ok(status)
 }
@@ -184,7 +250,12 @@ pub fn unlock_with_password(
     };
     if let Some(s) = settings {
         let _ = apply_window_screen_shield(&app, s.screen_shield_enabled);
-        let _ = register_global_hotkey(&app, &s.global_hotkey);
+        let _ = register_global_hotkeys(
+            &app,
+            &s.global_hotkey,
+            &s.auto_type_hotkey,
+            Arc::clone(&state.pending_autotype_window),
+        );
     }
     Ok(res)
 }
@@ -206,7 +277,12 @@ pub fn verify_unlock_totp(
     };
     if let Some(s) = settings {
         let _ = apply_window_screen_shield(&app, s.screen_shield_enabled);
-        let _ = register_global_hotkey(&app, &s.global_hotkey);
+        let _ = register_global_hotkeys(
+            &app,
+            &s.global_hotkey,
+            &s.auto_type_hotkey,
+            Arc::clone(&state.pending_autotype_window),
+        );
     }
     Ok(res)
 }
@@ -388,7 +464,9 @@ pub fn generate_diceware_passphrase(
 #[tauri::command]
 pub fn run_health_audit(state: State<'_, AppState>) -> Result<VaultHealthReport, String> {
     let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    let items = mgr.get_items().map_err(|e| e.to_string())?;
+    let items = mgr
+        .get_items_for_internal_audit()
+        .map_err(|e| e.to_string())?;
     Ok(run_vault_health_audit(&items))
 }
 
@@ -402,13 +480,30 @@ pub fn update_settings(
     master_password: Option<String>,
 ) -> Result<VaultSettings, String> {
     let pw = master_password.map(Zeroizing::new);
+    // Validate hotkey conflict before persisting
+    if !settings.global_hotkey.trim().is_empty()
+        && !settings.auto_type_hotkey.trim().is_empty()
+        && settings
+            .global_hotkey
+            .trim()
+            .eq_ignore_ascii_case(settings.auto_type_hotkey.trim())
+    {
+        return Err(
+            "Global Search hotkey and Global Auto-Type hotkey cannot be the same".to_string(),
+        );
+    }
     let saved = {
         let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
         mgr.update_settings(settings, pw)
             .map_err(|e| e.to_string())?
     };
     apply_window_screen_shield(&app, saved.screen_shield_enabled)?;
-    let _ = register_global_hotkey(&app, &saved.global_hotkey);
+    register_global_hotkeys(
+        &app,
+        &saved.global_hotkey,
+        &saved.auto_type_hotkey,
+        Arc::clone(&state.pending_autotype_window),
+    )?;
     Ok(saved)
 }
 
@@ -797,4 +892,382 @@ pub async fn export_media_item(
     })
     .await
     .map_err(|e| format!("Export task failed: {}", e))?
+}
+
+// --- Feature 1: Windows Hello Unlock Commands ---
+
+#[tauri::command]
+pub async fn get_windows_hello_status(state: State<'_, AppState>) -> Result<HelloStatusDto, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.get_hello_status()
+    })
+    .await
+    .map_err(|e| format!("Windows Hello check failed: {}", e))
+}
+
+#[tauri::command]
+pub async fn enable_windows_hello(
+    state: State<'_, AppState>,
+    master_password: String,
+    totp_code: Option<String>,
+    require_master_on_launch: bool,
+) -> Result<HelloStatusDto, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let pw = Zeroizing::new(master_password);
+    let totp = totp_code.map(Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.enable_windows_hello(pw, totp.as_deref().map(|s| s.as_str()), require_master_on_launch)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Windows Hello enable failed: {}", e))?
+}
+
+#[tauri::command]
+pub fn disable_windows_hello(state: State<'_, AppState>) -> Result<HelloStatusDto, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.disable_windows_hello().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn unlock_with_windows_hello(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UnlockStepResult, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let pending_at = Arc::clone(&state.pending_autotype_window);
+    let (res, settings) = tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let res = mgr.unlock_with_windows_hello().map_err(|e| e.to_string())?;
+        let settings = mgr.get_settings().ok();
+        Ok::<_, String>((res, settings))
+    })
+    .await
+    .map_err(|e| format!("Windows Hello unlock failed: {}", e))??;
+
+    if let Some(s) = settings {
+        let _ = apply_window_screen_shield(&app, s.screen_shield_enabled);
+        let _ = register_global_hotkeys(&app, &s.global_hotkey, &s.auto_type_hotkey, pending_at);
+    }
+    Ok(res)
+}
+
+// --- Feature 2: Per-Item Re-prompt & Encrypted Document Attachments ---
+
+#[tauri::command]
+pub fn verify_item_reprompt(
+    state: State<'_, AppState>,
+    item_id: String,
+    master_password: String,
+) -> Result<u64, String> {
+    let pw = Zeroizing::new(master_password);
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.verify_item_reprompt(&item_id, pw)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_item_unredacted(state: State<'_, AppState>, id: String) -> Result<VaultItem, String> {
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.get_item_unredacted(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn copy_item_field(
+    state: State<'_, AppState>,
+    item_id: String,
+    field: String, // "username" | "password" | "totp"
+) -> Result<(String, u64), String> {
+    let (secret, label, clear_secs) = {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        let (secret, label) = mgr
+            .extract_item_secret_for_copy(&item_id, &field)
+            .map_err(|e| e.to_string())?;
+        let clear_secs = mgr
+            .get_settings()
+            .map(|s| s.clipboard_clear_secs)
+            .unwrap_or(20);
+        (secret, label, clear_secs)
+    };
+    if secret.is_empty() {
+        return Err(format!("No {} saved on this item", label));
+    }
+    copy_secret_to_clipboard(secret, clear_secs).map_err(|e| e.to_string())?;
+    Ok((label, clear_secs))
+}
+
+#[tauri::command]
+pub async fn add_item_attachment(
+    state: State<'_, AppState>,
+    item_id: String,
+    file_path: String,
+) -> Result<VaultItem, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (att_dir, vault_key) = {
+            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.attachment_crypto_context(&item_id)
+                .map_err(|e| e.to_string())?
+        };
+
+        let meta = encrypt_file_to_attachment(
+            &PathBuf::from(&file_path),
+            &att_dir,
+            &item_id,
+            &vault_key,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let att_id = meta.id.clone();
+        let save_res = {
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.add_attachment_metadata(&item_id, meta)
+        };
+        match save_res {
+            Ok(updated) => Ok(updated),
+            Err(e) => {
+                delete_attachment_blob(&att_dir, &att_id);
+                Err(e.to_string())
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("Attachment upload failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn export_item_attachment(
+    state: State<'_, AppState>,
+    item_id: String,
+    attachment_id: String,
+    dest_path: String,
+) -> Result<(), String> {
+    let vault_arc = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (att_dir, vault_key, meta) = {
+            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.get_attachment_export_context(&item_id, &attachment_id)
+                .map_err(|e| e.to_string())?
+        };
+        export_attachment_to_file(
+            &att_dir,
+            &item_id,
+            &meta,
+            &vault_key,
+            &PathBuf::from(dest_path),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Attachment export failed: {}", e))?
+}
+
+#[tauri::command]
+pub fn delete_item_attachment(
+    state: State<'_, AppState>,
+    item_id: String,
+    attachment_id: String,
+) -> Result<VaultItem, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.delete_attachment(&item_id, &attachment_id)
+        .map_err(|e| e.to_string())
+}
+
+// --- Feature 3: Live TOTP Authenticator Dashboard ---
+
+#[tauri::command]
+pub fn get_authenticator_entries(
+    state: State<'_, AppState>,
+) -> Result<Vec<AuthenticatorEntryDto>, String> {
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.get_authenticator_entries().map_err(|e| e.to_string())
+}
+
+// --- Feature 4: Global Auto-Type ---
+
+#[tauri::command]
+pub fn get_autotype_candidates(
+    state: State<'_, AppState>,
+    window_title: Option<String>,
+) -> Result<(Option<CapturedWindow>, Vec<AutoTypeCandidateDto>), String> {
+    let target = {
+        let p = state
+            .pending_autotype_window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if p.is_some() {
+            p.clone()
+        } else {
+            state
+                .last_external_window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+    };
+    let effective_title = window_title
+        .or_else(|| target.as_ref().map(|w| w.title.clone()))
+        .unwrap_or_default();
+
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    let candidates = mgr
+        .get_autotype_candidates(&effective_title)
+        .map_err(|e| e.to_string())?;
+    Ok((target, candidates))
+}
+
+#[tauri::command]
+pub fn clear_pending_autotype(state: State<'_, AppState>) {
+    let mut p = state
+        .pending_autotype_window
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *p = None;
+}
+
+#[tauri::command]
+pub async fn execute_auto_type(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    item_id: String,
+    target_hwnd: Option<isize>,
+) -> Result<(), String> {
+    let (login, delay_ms) = {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.get_login_for_autotype(&item_id)
+            .map_err(|e| e.to_string())?
+    };
+
+    let hwnd = target_hwnd
+        .or_else(|| {
+            state
+                .pending_autotype_window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|w| w.hwnd)
+        })
+        .or_else(|| {
+            state
+                .last_external_window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|w| w.hwnd)
+        })
+        .ok_or_else(|| {
+            "No previous external window detected. Focus the target app/browser first, or press the Global Auto-Type hotkey.".to_string()
+        })?;
+
+    // Clear pending target once consumed
+    {
+        let mut p = state
+            .pending_autotype_window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *p = None;
+    }
+
+    let seq_str = login
+        .auto_type_sequence
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_AUTOTYPE_SEQUENCE);
+    let tokens = parse_autotype_sequence(seq_str).map_err(|e| e.to_string())?;
+    let actions = resolve_autotype_actions(&tokens, &login).map_err(|e| e.to_string())?;
+
+    // Minimize IronVault so focus transitions cleanly back to the target application
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.minimize();
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        focus_and_inject_autotype(hwnd, &actions, delay_ms).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Auto-Type execution failed: {}", e))?
+}
+
+// --- Feature 5: Full Encrypted .ivbackup Bundle & Chrome/Edge CSV Importer ---
+
+#[tauri::command]
+pub async fn create_full_backup(
+    state: State<'_, AppState>,
+    master_password: String,
+    totp_code: Option<String>,
+    backup_passphrase: Option<String>,
+    dest_path: String,
+) -> Result<BackupCreateSummary, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let mp = Zeroizing::new(master_password);
+    let totp = totp_code.map(Zeroizing::new);
+    let custom_bp = backup_passphrase
+        .filter(|s| !s.is_empty())
+        .map(Zeroizing::new);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault_path = {
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.verify_sensitive_action_with_totp(&mp, totp.as_deref().map(|s| s.as_str()))
+                .map_err(|e| e.to_string())?;
+            mgr.vault_path.clone()
+        };
+        let passphrase = custom_bp.unwrap_or(mp);
+        create_full_backup_bundle(&vault_path, passphrase, &PathBuf::from(dest_path))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Backup creation failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn restore_full_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    backup_path: String,
+    backup_passphrase: String,
+) -> Result<BackupRestoreSummary, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let bp = Zeroizing::new(backup_passphrase);
+
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        let live_vault_path = {
+            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.vault_path.clone()
+        };
+        verify_and_restore_backup_bundle(&PathBuf::from(backup_path), bp, &live_vault_path)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Restore task failed: {}", e))??;
+
+    // Lock vault cleanly so the user unlocks fresh into the restored state
+    lock_vault_and_notify(&app, &state.vault, "backup_restored");
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn preview_chrome_edge_csv(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<ChromeCsvPreview, String> {
+    let raw = Zeroizing::new(fs::read_to_string(&file_path).map_err(|e| e.to_string())?);
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.preview_chrome_csv(&raw).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn commit_chrome_edge_csv(
+    state: State<'_, AppState>,
+    file_path: String,
+    duplicate_mode: DuplicateMode,
+    target_folder_name: Option<String>,
+) -> Result<ChromeCsvCommitResult, String> {
+    let raw = Zeroizing::new(fs::read_to_string(&file_path).map_err(|e| e.to_string())?);
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.commit_chrome_csv(&raw, duplicate_mode, target_folder_name)
+        .map_err(|e| e.to_string())
 }

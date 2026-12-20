@@ -1,6 +1,7 @@
 use chrono::Utc;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -8,21 +9,34 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::attachments::{attachments_dir_for, delete_attachment_blob, AttachmentError};
+use crate::autotype::{match_login_items_for_window, AutoTypeCandidateDto};
 use crate::crypto::{
     decrypt_envelope_payload, derive_master_key_with_hash, hash_recovery_code, seal_envelope,
     sha256_bytes, unlock_envelope_keys, verify_recovery_code, CryptoError, KdfParams, SecretKey256,
     VaultEnvelope,
 };
+use crate::import_export::{
+    commit_chrome_edge_csv, preview_chrome_edge_csv, ChromeCsvCommitResult, ChromeCsvPreview,
+    DuplicateMode, ImportExportError,
+};
 use crate::media::{delete_media_blobs, media_dir_for, MediaError, MediaVariant};
 use crate::totp::{
-    build_ironvault_otpauth_uri, current_unix_secs, encode_base32_secret, generate_recovery_codes,
-    generate_totp_secret, render_qr_svg, verify_totp_at, TotpError,
+    build_ironvault_otpauth_uri, compute_item_totp, current_unix_secs, encode_base32_secret,
+    generate_recovery_codes, generate_totp_secret, render_qr_svg, verify_totp_at, TotpError,
 };
 use crate::vault::{
     atomic_save_envelope, create_new_vault_file, load_configured_vault_path, read_envelope,
-    save_configured_vault_path, Folder, ItemData, MediaItem, PasswordHistoryEntry, VaultError,
-    VaultItem, VaultPayload, VaultSettings, MAX_PASSWORD_HISTORY,
+    save_configured_vault_path, AttachmentMeta, Folder, ItemData, LoginData, MediaItem,
+    PasswordHistoryEntry, VaultError, VaultItem, VaultPayload, VaultSettings, MAX_PASSWORD_HISTORY,
 };
+use crate::windows_hello::{
+    check_windows_hello_availability, delete_hello_blob, read_hello_disk_file,
+    request_windows_hello_verification, save_hello_blob, unwrap_hello_blob, HelloError,
+    HelloStatusDto,
+};
+
+pub const REPROMPT_GRANT_SECS: u64 = 15;
 
 #[derive(Debug, Error)]
 pub enum AuthError {
@@ -52,6 +66,8 @@ pub enum AuthError {
     TotpNotEnabled,
     #[error("Item not found")]
     ItemNotFound,
+    #[error("Master Password re-verification is required to access this protected item")]
+    RepromptRequired,
     #[error("Crypto error: {0}")]
     Crypto(#[from] CryptoError),
     #[error("Vault storage error: {0}")]
@@ -60,8 +76,26 @@ pub enum AuthError {
     Totp(#[from] TotpError),
     #[error("Media error: {0}")]
     Media(#[from] MediaError),
+    #[error("Attachment error: {0}")]
+    Attachment(#[from] AttachmentError),
+    #[error("Windows Hello error: {0}")]
+    Hello(#[from] HelloError),
+    #[error("Import/Export error: {0}")]
+    ImportExport(#[from] ImportExportError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthenticatorEntryDto {
+    pub item_id: String,
+    pub title: String,
+    pub username: String,
+    pub reprompt: bool,
+    pub locked_by_reprompt: bool,
+    pub code: Option<String>,
+    pub period: u64,
+    pub remaining_secs: u64,
 }
 
 fn generate_media_session_token() -> String {
@@ -130,6 +164,7 @@ pub struct UnlockedSession {
     pub payload: VaultPayload,
     pub pending_totp_setup: Option<PendingTotpSetup>,
     pub media_session_token: String,
+    pub reprompt_grants: HashMap<String, Instant>,
 }
 
 pub enum VaultState {
@@ -185,6 +220,8 @@ pub struct VaultManager {
     pub rate_limiter: RateLimiter,
     /// Tracks the last accepted TOTP time-step so identical codes cannot be replayed.
     last_used_totp_step: Option<u64>,
+    /// Tracks whether the user has unlocked with Master Password at least once in this app launch.
+    unlocked_with_master_this_launch: bool,
     /// Override KDF params only for tests (defaults to hardened Argon2id 64 MiB / 3 / 4).
     kdf_override: Option<(u32, u32, u32)>,
 }
@@ -200,6 +237,7 @@ impl VaultManager {
             state: VaultState::Locked,
             rate_limiter: RateLimiter::default(),
             last_used_totp_step: None,
+            unlocked_with_master_this_launch: false,
             kdf_override: None,
         }
     }
@@ -219,7 +257,12 @@ impl VaultManager {
     }
 
     pub fn set_vault_path(&mut self, new_path: PathBuf, persist_config: bool) -> Result<(), AuthError> {
+        let old_path = self.vault_path.clone();
         self.lock();
+        if old_path != new_path {
+            delete_hello_blob(&old_path);
+            self.unlocked_with_master_this_launch = false;
+        }
         self.vault_path = new_path.clone();
         if persist_config {
             save_configured_vault_path(&new_path)?;
@@ -309,6 +352,7 @@ impl VaultManager {
         )?;
 
         self.rate_limiter.reset();
+        self.unlocked_with_master_this_launch = true;
         self.state = VaultState::Unlocked(UnlockedSession {
             vault_path: self.vault_path.clone(),
             kdf_params,
@@ -320,6 +364,7 @@ impl VaultManager {
             payload,
             pending_totp_setup: None,
             media_session_token: generate_media_session_token(),
+            reprompt_grants: HashMap::new(),
         });
 
         Ok(self.status())
@@ -398,9 +443,10 @@ impl VaultManager {
         let plain = decrypt_envelope_payload(&envelope, &vault_key)?;
         let mut payload: VaultPayload =
             serde_json::from_slice(&plain).map_err(|_| AuthError::Vault(VaultError::InvalidJson))?;
-        let (purged, purged_media_ids) = payload.purge_expired_trash();
+        let (purged, purged_media_ids, purged_att_ids) = payload.purge_expired_trash();
 
         self.rate_limiter.reset();
+        self.unlocked_with_master_this_launch = true;
         self.state = VaultState::Unlocked(UnlockedSession {
             vault_path: self.vault_path.clone(),
             kdf_params: envelope.kdf_params,
@@ -412,6 +458,7 @@ impl VaultManager {
             payload,
             pending_totp_setup: None,
             media_session_token: generate_media_session_token(),
+            reprompt_grants: HashMap::new(),
         });
 
         if purged > 0 {
@@ -419,6 +466,10 @@ impl VaultManager {
             let mdir = media_dir_for(&self.vault_path);
             for mid in purged_media_ids {
                 delete_media_blobs(&mdir, &mid);
+            }
+            let adir = attachments_dir_for(&self.vault_path);
+            for aid in purged_att_ids {
+                delete_attachment_blob(&adir, &aid);
             }
         }
 
@@ -493,7 +544,7 @@ impl VaultManager {
         if let Some(step) = matched_totp_step {
             self.last_used_totp_step = Some(step);
         }
-        let (purged, purged_media_ids) = payload.purge_expired_trash();
+        let (purged, purged_media_ids, purged_att_ids) = payload.purge_expired_trash();
         if purged > 0 {
             needs_save = true;
         }
@@ -506,6 +557,7 @@ impl VaultManager {
 
         let vault_path_for_cleanup = pending.vault_path.clone();
         self.rate_limiter.reset();
+        self.unlocked_with_master_this_launch = true;
         self.state = VaultState::Unlocked(UnlockedSession {
             vault_path: pending.vault_path,
             kdf_params: pending.envelope.kdf_params,
@@ -517,6 +569,7 @@ impl VaultManager {
             payload,
             pending_totp_setup: None,
             media_session_token: generate_media_session_token(),
+            reprompt_grants: HashMap::new(),
         });
 
         if needs_save {
@@ -524,6 +577,10 @@ impl VaultManager {
             let mdir = media_dir_for(&vault_path_for_cleanup);
             for mid in purged_media_ids {
                 delete_media_blobs(&mdir, &mid);
+            }
+            let adir = attachments_dir_for(&vault_path_for_cleanup);
+            for aid in purged_att_ids {
+                delete_attachment_blob(&adir, &aid);
             }
         }
 
@@ -777,16 +834,503 @@ impl VaultManager {
             session.master_key = new_master_key;
             session.keyfile_required = new_keyfile_hash.is_some();
             session.keyfile_hash = new_keyfile_hash;
+            session.payload.settings.windows_hello_enabled = false;
         }
+        delete_hello_blob(&self.vault_path);
         self.persist_unlocked_vault()?;
         Ok(())
     }
 
-    // --- Vault Items & Folders CRUD (strictly blocked unless Unlocked!) ---
+    // --- Windows Hello Fast-Unlock (WinRT UserConsentVerifier + Windows DPAPI) ---
 
+    pub fn get_hello_status(&self) -> HelloStatusDto {
+        let avail = check_windows_hello_availability();
+        let disk = read_hello_disk_file(&self.vault_path);
+        let enabled_for_vault = disk.is_some();
+        let require_master_on_launch = match (&self.state, &disk) {
+            (VaultState::Unlocked(s), _) => s.payload.settings.windows_hello_require_master_on_launch,
+            (_, Some(d)) => d.require_master_on_launch,
+            _ => true,
+        };
+        let can_unlock_now = avail.available
+            && enabled_for_vault
+            && (!require_master_on_launch || self.unlocked_with_master_this_launch);
+
+        HelloStatusDto {
+            available: avail.available,
+            availability_status: avail.status,
+            availability_message: avail.message,
+            enabled_for_vault,
+            require_master_on_launch,
+            can_unlock_now,
+        }
+    }
+
+    pub fn enable_windows_hello(
+        &mut self,
+        master_password: Zeroizing<String>,
+        totp_code: Option<&str>,
+        require_master_on_launch: bool,
+    ) -> Result<HelloStatusDto, AuthError> {
+        self.verify_sensitive_action_with_totp(&master_password, totp_code)?;
+        let avail = check_windows_hello_availability();
+        if !avail.available {
+            return Err(AuthError::Hello(HelloError::Unavailable(avail.message)));
+        }
+        request_windows_hello_verification(
+            "Verify your identity to enable Windows Hello for IronVault",
+        )?;
+
+        {
+            let session = self.require_unlocked_mut()?;
+            save_hello_blob(
+                &session.vault_path,
+                &session.kdf_params.salt_b64,
+                &session.master_key,
+                session.keyfile_hash.as_ref(),
+                require_master_on_launch,
+            )?;
+            session.payload.settings.windows_hello_enabled = true;
+            session.payload.settings.windows_hello_require_master_on_launch =
+                require_master_on_launch;
+        }
+        self.persist_unlocked_vault()?;
+        Ok(self.get_hello_status())
+    }
+
+    pub fn disable_windows_hello(&mut self) -> Result<HelloStatusDto, AuthError> {
+        {
+            let session = self.require_unlocked_mut()?;
+            session.payload.settings.windows_hello_enabled = false;
+        }
+        delete_hello_blob(&self.vault_path);
+        self.persist_unlocked_vault()?;
+        Ok(self.get_hello_status())
+    }
+
+    /// Unlocks the vault directly via Windows Hello consent + DPAPI-protected unlock blob.
+    pub fn unlock_with_windows_hello(&mut self) -> Result<UnlockStepResult, AuthError> {
+        let now = Instant::now();
+        self.rate_limiter.check(now)?;
+
+        let disk = read_hello_disk_file(&self.vault_path)
+            .ok_or(AuthError::Hello(HelloError::NotEnabled))?;
+        if disk.require_master_on_launch && !self.unlocked_with_master_this_launch {
+            return Err(AuthError::Hello(HelloError::MasterPasswordRequiredOnLaunch));
+        }
+
+        let envelope = read_envelope(&self.vault_path).map_err(|e| match e {
+            VaultError::NotFound => AuthError::VaultNotFound,
+            other => AuthError::Vault(other),
+        })?;
+
+        request_windows_hello_verification("Unlock IronVault with Windows Hello")?;
+
+        let (master_key, keyfile_hash) =
+            match unwrap_hello_blob(&self.vault_path, &envelope.kdf_params.salt_b64) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    self.rate_limiter.record_failure(Instant::now());
+                    return Err(AuthError::Hello(e));
+                }
+            };
+
+        let (vault_key, totp_secret) = match unlock_envelope_keys(&envelope, &master_key) {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.rate_limiter.record_failure(Instant::now());
+                return Err(AuthError::Crypto(e));
+            }
+        };
+
+        let plain = decrypt_envelope_payload(&envelope, &vault_key)?;
+        let mut payload: VaultPayload =
+            serde_json::from_slice(&plain).map_err(|_| AuthError::Vault(VaultError::InvalidJson))?;
+        let (purged, purged_media_ids, purged_att_ids) = payload.purge_expired_trash();
+
+        self.rate_limiter.reset();
+        self.state = VaultState::Unlocked(UnlockedSession {
+            vault_path: self.vault_path.clone(),
+            kdf_params: envelope.kdf_params,
+            master_key,
+            vault_key,
+            keyfile_required: envelope.keyfile_required,
+            keyfile_hash,
+            totp_secret,
+            payload,
+            pending_totp_setup: None,
+            media_session_token: generate_media_session_token(),
+            reprompt_grants: HashMap::new(),
+        });
+
+        if purged > 0 {
+            self.persist_unlocked_vault()?;
+            let mdir = media_dir_for(&self.vault_path);
+            for mid in purged_media_ids {
+                delete_media_blobs(&mdir, &mid);
+            }
+            let adir = attachments_dir_for(&self.vault_path);
+            for aid in purged_att_ids {
+                delete_attachment_blob(&adir, &aid);
+            }
+        }
+
+        Ok(UnlockStepResult {
+            state: "unlocked".to_string(),
+            purged_trash_count: purged,
+        })
+    }
+
+    // --- Per-Item Master Password Re-prompt Enforcement ---
+
+    fn has_reprompt_clearance(session: &UnlockedSession, item: &VaultItem) -> bool {
+        if !item.reprompt {
+            return true;
+        }
+        session
+            .reprompt_grants
+            .get(&item.id)
+            .map(|exp| Instant::now() < *exp)
+            .unwrap_or(false)
+    }
+
+    fn require_item_clearance(session: &UnlockedSession, item_id: &str) -> Result<(), AuthError> {
+        let item = session
+            .payload
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .ok_or(AuthError::ItemNotFound)?;
+        if !Self::has_reprompt_clearance(session, item) {
+            return Err(AuthError::RepromptRequired);
+        }
+        Ok(())
+    }
+
+    /// Re-verifies Master Password in Rust and grants a short-lived (15s) item-scoped clearance.
+    pub fn verify_item_reprompt(
+        &mut self,
+        item_id: &str,
+        master_password: Zeroizing<String>,
+    ) -> Result<u64, AuthError> {
+        self.verify_session_master_password(&master_password)?;
+        let session = self.require_unlocked_mut()?;
+        if !session.payload.items.iter().any(|i| i.id == item_id) {
+            return Err(AuthError::ItemNotFound);
+        }
+        session.reprompt_grants.insert(
+            item_id.to_string(),
+            Instant::now() + Duration::from_secs(REPROMPT_GRANT_SECS),
+        );
+        Ok(REPROMPT_GRANT_SECS)
+    }
+
+    /// Returns items for the list view, strictly redacting `reprompt: true` items unless cleared.
     pub fn get_items(&self) -> Result<Vec<VaultItem>, AuthError> {
         let session = self.require_unlocked()?;
+        Ok(session
+            .payload
+            .items
+            .iter()
+            .map(|item| {
+                if Self::has_reprompt_clearance(session, item) {
+                    item.clone()
+                } else {
+                    item.redacted_for_reprompt()
+                }
+            })
+            .collect())
+    }
+
+    /// Returns full unredacted items strictly for Rust-internal auditing (never sent raw to UI).
+    pub fn get_items_for_internal_audit(&self) -> Result<Vec<VaultItem>, AuthError> {
+        let session = self.require_unlocked()?;
         Ok(session.payload.items.clone())
+    }
+
+    /// Returns the unredacted `VaultItem` ONLY if `!reprompt` or a valid re-prompt grant is active.
+    pub fn get_item_unredacted(&self, id: &str) -> Result<VaultItem, AuthError> {
+        let session = self.require_unlocked()?;
+        Self::require_item_clearance(session, id)?;
+        session
+            .payload
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .ok_or(AuthError::ItemNotFound)
+    }
+
+    /// Extracts a specific field secret strictly in Rust (enforcing `reprompt`) for protected clipboard copy.
+    pub fn extract_item_secret_for_copy(
+        &self,
+        id: &str,
+        field: &str,
+    ) -> Result<(Zeroizing<String>, String), AuthError> {
+        let session = self.require_unlocked()?;
+        let item = session
+            .payload
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .ok_or(AuthError::ItemNotFound)?;
+
+        // Username/email copy is allowed without reprompt on non-sensitive fields; secrets always enforce reprompt!
+        let requires_clearance = field != "username";
+        if requires_clearance && !Self::has_reprompt_clearance(session, item) {
+            return Err(AuthError::RepromptRequired);
+        }
+
+        match (&item.data, field) {
+            (ItemData::Login(l), "username") => {
+                Ok((Zeroizing::new(l.username.clone()), "Username".to_string()))
+            }
+            (ItemData::Login(l), "password") => {
+                Ok((Zeroizing::new(l.password.clone()), "Password".to_string()))
+            }
+            (ItemData::Login(l), "totp") => {
+                let secret = l
+                    .totp_secret
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or(AuthError::Totp(TotpError::InvalidSecret))?;
+                let info = compute_item_totp(secret)?;
+                Ok((Zeroizing::new(info.code), "2FA Code".to_string()))
+            }
+            (ItemData::Card(c), "username") => {
+                Ok((Zeroizing::new(c.cardholder.clone()), "Cardholder".to_string()))
+            }
+            (ItemData::Card(c), "password") => {
+                Ok((Zeroizing::new(c.number.clone()), "Card Number".to_string()))
+            }
+            (ItemData::SecureNote(n), "password") => {
+                Ok((Zeroizing::new(n.content.clone()), "Secure Note".to_string()))
+            }
+            (ItemData::RecoveryKey(k), "username") => {
+                Ok((Zeroizing::new(k.identifier.clone()), "Identifier".to_string()))
+            }
+            (ItemData::RecoveryKey(k), "password") => {
+                Ok((Zeroizing::new(k.secret_value.clone()), "Secret Key".to_string()))
+            }
+            (ItemData::Identity(id_data), "username") => {
+                let val = if !id_data.email.is_empty() {
+                    id_data.email.clone()
+                } else if !id_data.username.is_empty() {
+                    id_data.username.clone()
+                } else {
+                    id_data.full_name.clone()
+                };
+                Ok((Zeroizing::new(val), "Email / Username".to_string()))
+            }
+            (ItemData::Identity(id_data), "password") => {
+                let val = if !id_data.national_id.is_empty() {
+                    id_data.national_id.clone()
+                } else if !id_data.passport_number.is_empty() {
+                    id_data.passport_number.clone()
+                } else {
+                    id_data.phone.clone()
+                };
+                Ok((Zeroizing::new(val), "Primary ID".to_string()))
+            }
+            _ => Err(AuthError::ItemNotFound),
+        }
+    }
+
+    // --- Live TOTP Authenticator Dashboard ---
+
+    pub fn get_authenticator_entries(&self) -> Result<Vec<AuthenticatorEntryDto>, AuthError> {
+        let session = self.require_unlocked()?;
+        let now = current_unix_secs()?;
+        let mut entries = Vec::new();
+
+        for item in &session.payload.items {
+            if item.deleted_at.is_some() {
+                continue;
+            }
+            let ItemData::Login(ref l) = item.data else {
+                continue;
+            };
+            let Some(ref secret) = l.totp_secret else {
+                continue;
+            };
+            if secret.trim().is_empty() {
+                continue;
+            }
+
+            let cleared = Self::has_reprompt_clearance(session, item);
+            if !cleared {
+                let period = 30u64;
+                let remaining = period - (now % period);
+                entries.push(AuthenticatorEntryDto {
+                    item_id: item.id.clone(),
+                    title: item.title.clone(),
+                    username: l.username.clone(),
+                    reprompt: item.reprompt,
+                    locked_by_reprompt: true,
+                    code: None,
+                    period,
+                    remaining_secs: remaining,
+                });
+            } else if let Ok(info) = compute_item_totp(secret) {
+                entries.push(AuthenticatorEntryDto {
+                    item_id: item.id.clone(),
+                    title: item.title.clone(),
+                    username: l.username.clone(),
+                    reprompt: item.reprompt,
+                    locked_by_reprompt: false,
+                    code: Some(info.code),
+                    period: info.period,
+                    remaining_secs: info.remaining_secs,
+                });
+            }
+        }
+
+        entries.sort_by(|a, b| a.title.cmp(&b.title));
+        Ok(entries)
+    }
+
+    // --- Auto-Type Helpers ---
+
+    pub fn get_autotype_candidates(
+        &self,
+        window_title: &str,
+    ) -> Result<Vec<AutoTypeCandidateDto>, AuthError> {
+        let session = self.require_unlocked()?;
+        Ok(match_login_items_for_window(
+            &session.payload.items,
+            window_title,
+        ))
+    }
+
+    pub fn get_login_for_autotype(&self, item_id: &str) -> Result<(LoginData, u64), AuthError> {
+        let session = self.require_unlocked()?;
+        Self::require_item_clearance(session, item_id)?;
+        let item = session
+            .payload
+            .items
+            .iter()
+            .find(|i| i.id == item_id && i.deleted_at.is_none())
+            .ok_or(AuthError::ItemNotFound)?;
+        match &item.data {
+            ItemData::Login(l) => Ok((l.clone(), session.payload.settings.auto_type_delay_ms)),
+            _ => Err(AuthError::ItemNotFound),
+        }
+    }
+
+    // --- Encrypted Document Attachments ---
+
+    pub fn attachment_crypto_context(
+        &self,
+        item_id: &str,
+    ) -> Result<(PathBuf, SecretKey256), AuthError> {
+        let session = self.require_unlocked()?;
+        Self::require_item_clearance(session, item_id)?;
+        Ok((
+            attachments_dir_for(&session.vault_path),
+            session.vault_key.clone_key(),
+        ))
+    }
+
+    pub fn add_attachment_metadata(
+        &mut self,
+        item_id: &str,
+        meta: AttachmentMeta,
+    ) -> Result<VaultItem, AuthError> {
+        let updated = {
+            let session = self.require_unlocked_mut()?;
+            Self::require_item_clearance(session, item_id)?;
+            let item = session
+                .payload
+                .items
+                .iter_mut()
+                .find(|i| i.id == item_id)
+                .ok_or(AuthError::ItemNotFound)?;
+            item.attachments.push(meta);
+            item.updated_at = Utc::now().to_rfc3339();
+            item.clone()
+        };
+        self.persist_unlocked_vault()?;
+        Ok(updated)
+    }
+
+    pub fn get_attachment_export_context(
+        &self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<(PathBuf, SecretKey256, AttachmentMeta), AuthError> {
+        let session = self.require_unlocked()?;
+        Self::require_item_clearance(session, item_id)?;
+        let item = session
+            .payload
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .ok_or(AuthError::ItemNotFound)?;
+        let meta = item
+            .attachments
+            .iter()
+            .find(|a| a.id == attachment_id)
+            .cloned()
+            .ok_or(AuthError::Attachment(AttachmentError::NotFound))?;
+        Ok((
+            attachments_dir_for(&session.vault_path),
+            session.vault_key.clone_key(),
+            meta,
+        ))
+    }
+
+    pub fn delete_attachment(
+        &mut self,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<VaultItem, AuthError> {
+        let (adir, updated) = {
+            let session = self.require_unlocked_mut()?;
+            Self::require_item_clearance(session, item_id)?;
+            let item = session
+                .payload
+                .items
+                .iter_mut()
+                .find(|i| i.id == item_id)
+                .ok_or(AuthError::ItemNotFound)?;
+            let before = item.attachments.len();
+            item.attachments.retain(|a| a.id != attachment_id);
+            if item.attachments.len() == before {
+                return Err(AuthError::Attachment(AttachmentError::NotFound));
+            }
+            item.updated_at = Utc::now().to_rfc3339();
+            (attachments_dir_for(&session.vault_path), item.clone())
+        };
+        self.persist_unlocked_vault()?;
+        delete_attachment_blob(&adir, attachment_id);
+        Ok(updated)
+    }
+
+    // --- Chrome / Edge CSV Preview & Commit ---
+
+    pub fn preview_chrome_csv(&self, raw_csv: &str) -> Result<ChromeCsvPreview, AuthError> {
+        let session = self.require_unlocked()?;
+        Ok(preview_chrome_edge_csv(raw_csv, &session.payload.items)?)
+    }
+
+    pub fn commit_chrome_csv(
+        &mut self,
+        raw_csv: &str,
+        duplicate_mode: DuplicateMode,
+        target_folder_name: Option<String>,
+    ) -> Result<ChromeCsvCommitResult, AuthError> {
+        let result = {
+            let session = self.require_unlocked_mut()?;
+            commit_chrome_edge_csv(
+                raw_csv,
+                &mut session.payload.items,
+                &mut session.payload.folders,
+                duplicate_mode,
+                target_folder_name,
+            )?
+        };
+        self.persist_unlocked_vault()?;
+        Ok(result)
     }
 
     pub fn get_folders(&self) -> Result<Vec<Folder>, AuthError> {
@@ -808,6 +1352,11 @@ impl VaultManager {
         let now = Utc::now().to_rfc3339();
         {
             let session = self.require_unlocked_mut()?;
+            if let Some(existing) = session.payload.items.iter().find(|i| i.id == item.id) {
+                if !Self::has_reprompt_clearance(session, existing) {
+                    return Err(AuthError::RepromptRequired);
+                }
+            }
             if let Some(existing) = session.payload.items.iter_mut().find(|i| i.id == item.id) {
                 // Automatic Password History tracking (keeps last 10 previous passwords)
                 if let (ItemData::Login(old_login), ItemData::Login(new_login)) =
@@ -831,6 +1380,8 @@ impl VaultManager {
                     }
                     new_login.password_history = history;
                 }
+                // Always preserve server-side attachment metadata when saving edits
+                item.attachments = existing.attachments.clone();
                 item.created_at = existing.created_at.clone();
                 item.updated_at = now;
                 *existing = item.clone();
@@ -838,6 +1389,7 @@ impl VaultManager {
                 if item.id.trim().is_empty() {
                     item.id = uuid::Uuid::new_v4().to_string();
                 }
+                item.attachments.clear();
                 item.created_at = now.clone();
                 item.updated_at = now.clone();
                 if let ItemData::Login(ref mut l) = item.data {
@@ -872,6 +1424,7 @@ impl VaultManager {
     pub fn soft_delete_item(&mut self, id: &str) -> Result<(), AuthError> {
         {
             let session = self.require_unlocked_mut()?;
+            Self::require_item_clearance(session, id)?;
             let item = session
                 .payload
                 .items
@@ -901,27 +1454,59 @@ impl VaultManager {
     }
 
     pub fn purge_item(&mut self, id: &str) -> Result<(), AuthError> {
-        {
+        let (adir, att_ids) = {
             let session = self.require_unlocked_mut()?;
+            Self::require_item_clearance(session, id)?;
+            let mut removed_atts = Vec::new();
             let before = session.payload.items.len();
-            session.payload.items.retain(|i| i.id != id);
+            session.payload.items.retain(|i| {
+                if i.id == id {
+                    for a in &i.attachments {
+                        removed_atts.push(a.id.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
             if session.payload.items.len() == before {
                 return Err(AuthError::ItemNotFound);
             }
-        }
+            (attachments_dir_for(&session.vault_path), removed_atts)
+        };
         self.persist_unlocked_vault()?;
+        for aid in att_ids {
+            delete_attachment_blob(&adir, &aid);
+        }
         Ok(())
     }
 
     pub fn empty_trash(&mut self) -> Result<usize, AuthError> {
-        let removed = {
+        let (removed, adir, att_ids) = {
             let session = self.require_unlocked_mut()?;
+            let mut removed_atts = Vec::new();
             let before = session.payload.items.len();
-            session.payload.items.retain(|i| i.deleted_at.is_none());
-            before.saturating_sub(session.payload.items.len())
+            session.payload.items.retain(|i| {
+                if i.deleted_at.is_some() {
+                    for a in &i.attachments {
+                        removed_atts.push(a.id.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            (
+                before.saturating_sub(session.payload.items.len()),
+                attachments_dir_for(&session.vault_path),
+                removed_atts,
+            )
         };
         if removed > 0 {
             self.persist_unlocked_vault()?;
+            for aid in att_ids {
+                delete_attachment_blob(&adir, &aid);
+            }
         }
         Ok(removed)
     }
@@ -991,7 +1576,18 @@ impl VaultManager {
 
         {
             let session = self.require_unlocked_mut()?;
+            let hello_launch_changed = session.payload.settings.windows_hello_require_master_on_launch
+                != new_settings.windows_hello_require_master_on_launch;
             session.payload.settings = new_settings.clone();
+            if hello_launch_changed && read_hello_disk_file(&session.vault_path).is_some() {
+                let _ = save_hello_blob(
+                    &session.vault_path,
+                    &session.kdf_params.salt_b64,
+                    &session.master_key,
+                    session.keyfile_hash.as_ref(),
+                    new_settings.windows_hello_require_master_on_launch,
+                );
+            }
         }
         self.persist_unlocked_vault()?;
         Ok(new_settings)
@@ -1295,7 +1891,11 @@ mod tests {
                 custom_fields: vec![],
                 password_history: vec![],
                 password_updated_at: now.clone(),
+                auto_type_sequence: None,
+                auto_type_window_patterns: vec![],
             }),
+            reprompt: false,
+            attachments: vec![],
             created_at: now.clone(),
             updated_at: now,
             deleted_at: None,
@@ -1516,6 +2116,130 @@ mod tests {
         assert!(!blob_path.exists());
         assert!(!thumb_path.exists());
         assert!(mgr.get_media_items().unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reprompt_backend_enforcement_identity_and_authenticator_masking() {
+        use crate::vault::IdentityData;
+
+        let (dir, path) = temp_vault_path("reprompt_identity");
+        let mut mgr = VaultManager::with_fast_kdf_for_tests(path);
+        mgr.create_vault(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+
+        // 1. Add a reprompt-protected Login with TOTP
+        let mut login = make_login_item("Bank Admin", "UltraSecret!99");
+        login.reprompt = true;
+        if let ItemData::Login(ref mut l) = login.data {
+            l.totp_secret = Some("JBSWY3DPEHPK3PXP".to_string());
+        }
+        let saved_login = mgr.upsert_item(login).unwrap();
+
+        // 2. Add an Identity item
+        let now = Utc::now().to_rfc3339();
+        let identity = VaultItem {
+            id: String::new(),
+            title: "Personal Identity".to_string(),
+            favorite: true,
+            folder_id: None,
+            tags: vec!["id".to_string()],
+            data: ItemData::Identity(IdentityData {
+                full_name: "Muhammad Aneeq Khan".to_string(),
+                prefix: "Mr.".to_string(),
+                username: "aneeq".to_string(),
+                email: "aneeq@example.local".to_string(),
+                phone: "+92-300-0000000".to_string(),
+                company: "IronVault".to_string(),
+                address1: "123 Street".to_string(),
+                address2: String::new(),
+                city: "Islamabad".to_string(),
+                state: "ICT".to_string(),
+                postal_code: "44000".to_string(),
+                country: "Pakistan".to_string(),
+                national_id: "12345-1234567-1".to_string(),
+                passport_number: "AB1234567".to_string(),
+                drivers_license: "DL-9988".to_string(),
+                tax_id: "TX-4422".to_string(),
+                custom_fields: vec![],
+                notes: "Primary ID".to_string(),
+            }),
+            reprompt: true,
+            attachments: vec![],
+            created_at: now.clone(),
+            updated_at: now,
+            deleted_at: None,
+        };
+        let saved_id = mgr.upsert_item(identity).unwrap();
+
+        // Without reprompt clearance: get_items MUST redact secret fields
+        let list = mgr.get_items().unwrap();
+        let listed_login = list.iter().find(|i| i.id == saved_login.id).unwrap();
+        if let ItemData::Login(ref l) = listed_login.data {
+            assert!(l.password.is_empty(), "password must be redacted before reprompt");
+        }
+        let listed_id = list.iter().find(|i| i.id == saved_id.id).unwrap();
+        if let ItemData::Identity(ref d) = listed_id.data {
+            assert!(d.national_id.is_empty(), "national_id must be redacted before reprompt");
+        }
+
+        // Sensitive Rust endpoints MUST reject with RepromptRequired
+        assert!(matches!(
+            mgr.get_item_unredacted(&saved_login.id),
+            Err(AuthError::RepromptRequired)
+        ));
+        assert!(matches!(
+            mgr.extract_item_secret_for_copy(&saved_login.id, "password"),
+            Err(AuthError::RepromptRequired)
+        ));
+        assert!(matches!(
+            mgr.get_login_for_autotype(&saved_login.id),
+            Err(AuthError::RepromptRequired)
+        ));
+        assert!(matches!(
+            mgr.soft_delete_item(&saved_login.id),
+            Err(AuthError::RepromptRequired)
+        ));
+
+        // Authenticator dashboard MUST mask protected TOTP code
+        let auth_entries = mgr.get_authenticator_entries().unwrap();
+        assert_eq!(auth_entries.len(), 1);
+        assert!(auth_entries[0].locked_by_reprompt);
+        assert!(auth_entries[0].code.is_none());
+
+        // Wrong Master Password fails reprompt
+        assert!(matches!(
+            mgr.verify_item_reprompt(
+                &saved_login.id,
+                Zeroizing::new("WrongPassword!2026".to_string()),
+            ),
+            Err(AuthError::InvalidMasterPassword)
+        ));
+
+        // Valid Master Password grants clearance for that item
+        let ttl = mgr
+            .verify_item_reprompt(
+                &saved_login.id,
+                Zeroizing::new("MasterPassword!2026".to_string()),
+            )
+            .unwrap();
+        assert_eq!(ttl, REPROMPT_GRANT_SECS);
+
+        // Now unredacted fetch, copy, and Authenticator code succeed for saved_login
+        let unredacted = mgr.get_item_unredacted(&saved_login.id).unwrap();
+        if let ItemData::Login(ref l) = unredacted.data {
+            assert_eq!(l.password, "UltraSecret!99");
+        }
+        let auth_entries_after = mgr.get_authenticator_entries().unwrap();
+        assert!(!auth_entries_after[0].locked_by_reprompt);
+        assert_eq!(auth_entries_after[0].code.as_ref().unwrap().len(), 6);
+
+        // Meanwhile saved_id is STILL blocked (clearance is strictly item-scoped!)
+        assert!(matches!(
+            mgr.get_item_unredacted(&saved_id.id),
+            Err(AuthError::RepromptRequired)
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

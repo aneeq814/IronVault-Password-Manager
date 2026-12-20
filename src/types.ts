@@ -11,6 +11,15 @@ export interface PasswordHistoryEntry {
   changed_at: string;
 }
 
+export interface AttachmentMeta {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: string;
+}
+
 export interface LoginData {
   type: "login";
   username: string;
@@ -21,6 +30,8 @@ export interface LoginData {
   custom_fields: CustomField[];
   password_history: PasswordHistoryEntry[];
   password_updated_at: string;
+  auto_type_sequence?: string | null;
+  auto_type_window_patterns?: string[];
 }
 
 export interface CardData {
@@ -49,7 +60,34 @@ export interface RecoveryKeyData {
   notes: string;
 }
 
-export type ItemData = LoginData | CardData | SecureNoteData | RecoveryKeyData;
+export interface IdentityData {
+  type: "identity";
+  full_name: string;
+  prefix: string;
+  username: string;
+  email: string;
+  phone: string;
+  company: string;
+  address1: string;
+  address2: string;
+  city: string;
+  state: string;
+  postal_code: string;
+  country: string;
+  national_id: string;
+  passport_number: string;
+  drivers_license: string;
+  tax_id: string;
+  custom_fields: CustomField[];
+  notes: string;
+}
+
+export type ItemData =
+  | LoginData
+  | CardData
+  | SecureNoteData
+  | RecoveryKeyData
+  | IdentityData;
 
 export interface VaultItem {
   id: string;
@@ -58,6 +96,8 @@ export interface VaultItem {
   folder_id: string | null;
   tags: string[];
   data: ItemData;
+  reprompt: boolean;
+  attachments: AttachmentMeta[];
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -103,6 +143,92 @@ export interface VaultSettings {
   lock_on_minimize_to_tray: boolean;
   screen_shield_enabled: boolean;
   global_hotkey: string;
+  auto_type_hotkey: string;
+  auto_type_delay_ms: number;
+  windows_hello_enabled: boolean;
+  windows_hello_require_master_on_launch: boolean;
+}
+
+export interface HelloStatusDto {
+  available: boolean;
+  availability_status: string;
+  availability_message: string;
+  enabled_for_vault: boolean;
+  require_master_on_launch: boolean;
+  can_unlock_now: boolean;
+}
+
+export interface AuthenticatorEntryDto {
+  item_id: string;
+  title: string;
+  username: string;
+  reprompt: boolean;
+  locked_by_reprompt: boolean;
+  code: string | null;
+  period: number;
+  remaining_secs: number;
+}
+
+export interface CapturedWindow {
+  hwnd: number;
+  title: string;
+}
+
+export interface AutoTypeCandidateDto {
+  id: string;
+  title: string;
+  username: string;
+  primary_url: string;
+  reprompt: boolean;
+  has_totp: boolean;
+  sequence: string;
+  match_score: number;
+  match_reason: string | null;
+}
+
+export interface BackupCreateSummary {
+  dest_path: string;
+  total_files: number;
+  total_bytes: number;
+  sha256: string;
+}
+
+export interface BackupRestoreSummary {
+  app_version: string;
+  exported_at: string;
+  restored_files: number;
+  pre_restore_backup_path: string;
+}
+
+export type DuplicateMode = "skip" | "keep_both" | "overwrite";
+
+export interface ChromeCsvSkippedRow {
+  line_number: number;
+  reason: string;
+}
+
+export interface ChromeCsvDuplicateInfo {
+  line_number: number;
+  title: string;
+  host: string;
+  username: string;
+  existing_item_id: string;
+  existing_title: string;
+}
+
+export interface ChromeCsvPreview {
+  total_rows: number;
+  valid_rows: number;
+  new_rows: number;
+  duplicates: ChromeCsvDuplicateInfo[];
+  skipped: ChromeCsvSkippedRow[];
+}
+
+export interface ChromeCsvCommitResult {
+  imported_new: number;
+  overwritten: number;
+  skipped_duplicates: number;
+  skipped_malformed: number;
 }
 
 export interface VaultStatusDto {

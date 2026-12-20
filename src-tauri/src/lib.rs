@@ -1,5 +1,8 @@
+pub mod attachments;
 pub mod audit;
 pub mod auth;
+pub mod autotype;
+pub mod backup;
 pub mod commands;
 pub mod crypto;
 pub mod generator;
@@ -7,6 +10,7 @@ pub mod import_export;
 pub mod media;
 pub mod totp;
 pub mod vault;
+pub mod windows_hello;
 pub mod windows_sec;
 pub mod wordlist;
 
@@ -20,8 +24,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Manager, WindowEvent};
 
 use crate::auth::{VaultManager, VaultState};
+use crate::autotype::{capture_foreground_window, CapturedWindow};
 use crate::commands::{
-    apply_window_screen_shield, lock_vault_and_notify, register_global_hotkey,
+    apply_window_screen_shield, lock_vault_and_notify, register_global_hotkeys,
     summon_main_window_for_search, AppState,
 };
 use crate::media::{
@@ -53,12 +58,21 @@ pub fn run() {
     };
 
     let vault_arc = Arc::new(Mutex::new(VaultManager::new()));
+    let last_ext_arc: Arc<Mutex<Option<CapturedWindow>>> = Arc::new(Mutex::new(None));
+    let pending_at_arc: Arc<Mutex<Option<CapturedWindow>>> = Arc::new(Mutex::new(None));
+
     let vault_for_setup = Arc::clone(&vault_arc);
     let vault_for_window = Arc::clone(&vault_arc);
     let vault_for_media = Arc::clone(&vault_arc);
+    let last_ext_for_setup = Arc::clone(&last_ext_arc);
+    let pending_at_for_setup = Arc::clone(&pending_at_arc);
 
     tauri::Builder::default()
-        .manage(AppState { vault: vault_arc })
+        .manage(AppState {
+            vault: vault_arc,
+            last_external_window: last_ext_arc,
+            pending_autotype_window: pending_at_arc,
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("ivmedia", move |_ctx, request, responder| {
@@ -257,8 +271,13 @@ pub fn run() {
             // 1. Enable Anti-Screen-Capture (WDA_EXCLUDEFROMCAPTURE) by default on launch
             let _ = apply_window_screen_shield(&handle, true);
 
-            // 2. Register default global hotkey (Ctrl+Alt+Space)
-            let _ = register_global_hotkey(&handle, "Ctrl+Alt+Space");
+            // 2. Register default global hotkeys (Ctrl+Alt+Space summon + Ctrl+Alt+A Auto-Type)
+            let _ = register_global_hotkeys(
+                &handle,
+                "Ctrl+Alt+Space",
+                "Ctrl+Alt+A",
+                Arc::clone(&pending_at_for_setup),
+            );
 
             // 3. Build Windows System Tray with Open / Lock Now / Quit
             let open_i = MenuItem::with_id(app, "tray_open", "Open IronVault", true, None::<&str>)?;
@@ -313,22 +332,50 @@ pub fn run() {
                 }),
             );
 
-            // 5. Spawn OS-level idle timeout auto-lock monitor
+            // 5. Spawn OS-level idle timeout auto-lock + external foreground window tracker
             let idle_handle = handle.clone();
             let idle_vault = Arc::clone(&vault_for_setup);
-            thread::spawn(move || loop {
-                thread::sleep(Duration::from_secs(2));
-                let timeout_opt = {
-                    let mgr = idle_vault.lock().unwrap_or_else(|e| e.into_inner());
-                    match &mgr.state {
-                        VaultState::Unlocked(s) => Some(s.payload.settings.idle_timeout_secs),
-                        VaultState::PendingTotp(_) => Some(120),
-                        VaultState::Locked => None,
+            let ext_win_tracker = Arc::clone(&last_ext_for_setup);
+            thread::spawn(move || {
+                let mut tick: u64 = 0;
+                loop {
+                    thread::sleep(Duration::from_millis(500));
+                    tick = tick.wrapping_add(1);
+
+                    // Track last non-IronVault foreground window for direct Auto-Type
+                    #[cfg(windows)]
+                    {
+                        let main_hwnd_raw = idle_handle
+                            .get_webview_window("main")
+                            .and_then(|w| w.hwnd().ok())
+                            .map(|h| h.0 as isize)
+                            .unwrap_or(0);
+                        if let Some(fg) = capture_foreground_window() {
+                            if fg.hwnd != 0 && fg.hwnd != main_hwnd_raw {
+                                let mut guard =
+                                    ext_win_tracker.lock().unwrap_or_else(|e| e.into_inner());
+                                *guard = Some(fg);
+                            }
+                        }
                     }
-                };
-                if let Some(timeout_secs) = timeout_opt {
-                    if timeout_secs > 0 && get_system_idle_secs() >= timeout_secs {
-                        lock_vault_and_notify(&idle_handle, &idle_vault, "idle_timeout");
+
+                    // Check OS idle timeout every ~2 seconds
+                    if tick % 4 == 0 {
+                        let timeout_opt = {
+                            let mgr = idle_vault.lock().unwrap_or_else(|e| e.into_inner());
+                            match &mgr.state {
+                                VaultState::Unlocked(s) => {
+                                    Some(s.payload.settings.idle_timeout_secs)
+                                }
+                                VaultState::PendingTotp(_) => Some(120),
+                                VaultState::Locked => None,
+                            }
+                        };
+                        if let Some(timeout_secs) = timeout_opt {
+                            if timeout_secs > 0 && get_system_idle_secs() >= timeout_secs {
+                                lock_vault_and_notify(&idle_handle, &idle_vault, "idle_timeout");
+                            }
+                        }
                     }
                 }
             });
@@ -417,6 +464,24 @@ pub fn run() {
             commands::purge_media_item,
             commands::empty_media_trash,
             commands::export_media_item,
+            commands::get_windows_hello_status,
+            commands::enable_windows_hello,
+            commands::disable_windows_hello,
+            commands::unlock_with_windows_hello,
+            commands::verify_item_reprompt,
+            commands::get_item_unredacted,
+            commands::copy_item_field,
+            commands::add_item_attachment,
+            commands::export_item_attachment,
+            commands::delete_item_attachment,
+            commands::get_authenticator_entries,
+            commands::get_autotype_candidates,
+            commands::clear_pending_autotype,
+            commands::execute_auto_type,
+            commands::create_full_backup,
+            commands::restore_full_backup,
+            commands::preview_chrome_edge_csv,
+            commands::commit_chrome_edge_csv,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IronVault");

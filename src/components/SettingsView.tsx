@@ -1,14 +1,18 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
+  Archive,
   CheckCircle2,
   Copy,
   Download,
   EyeOff,
   FileKey2,
+  Fingerprint,
   HardDrive,
+  Keyboard,
   KeyRound,
   Printer,
   RefreshCw,
+  RotateCcw,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -17,6 +21,9 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  ChromeCsvPreview,
+  DuplicateMode,
+  HelloStatusDto,
   TotpSetupInitDto,
   VaultSettings,
   VaultStatusDto,
@@ -42,6 +49,10 @@ export function SettingsView({
     lock_on_minimize_to_tray: false,
     screen_shield_enabled: true,
     global_hotkey: "Ctrl+Alt+Space",
+    auto_type_hotkey: "Ctrl+Alt+A",
+    auto_type_delay_ms: 20,
+    windows_hello_enabled: false,
+    windows_hello_require_master_on_launch: true,
   };
 
   // Windows Security / Ergonomics local state
@@ -49,9 +60,50 @@ export function SettingsView({
   const [clipSecs, setClipSecs] = useState(settings.clipboard_clear_secs);
   const [lockOnTray, setLockOnTray] = useState(settings.lock_on_minimize_to_tray);
   const [hotkey, setHotkey] = useState(settings.global_hotkey);
+  const [autoTypeHotkey, setAutoTypeHotkey] = useState(settings.auto_type_hotkey);
+  const [autoTypeDelayMs, setAutoTypeDelayMs] = useState(settings.auto_type_delay_ms);
   const [shieldModalOpen, setShieldModalOpen] = useState(false);
   const [shieldReauthPw, setShieldReauthPw] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
+
+  // Feature 1: Windows Hello Unlock state
+  const [helloStatus, setHelloStatus] = useState<HelloStatusDto | null>(null);
+  const [helloRequireLaunch, setHelloRequireLaunch] = useState(
+    settings.windows_hello_require_master_on_launch,
+  );
+  const [helloEnableOpen, setHelloEnableOpen] = useState(false);
+  const [helloMasterPw, setHelloMasterPw] = useState("");
+  const [helloTotpCode, setHelloTotpCode] = useState("");
+  const [helloBusy, setHelloBusy] = useState(false);
+
+  // Feature 5: Full .ivbackup Bundle + Restore state
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [backupMasterPw, setBackupMasterPw] = useState("");
+  const [backupTotpCode, setBackupTotpCode] = useState("");
+  const [backupUseSeparatePw, setBackupUseSeparatePw] = useState(false);
+  const [backupCustomPw, setBackupCustomPw] = useState("");
+  const [backupBusy, setBackupBusy] = useState(false);
+
+  const [restoreModalPath, setRestoreModalPath] = useState<string | null>(null);
+  const [restorePassphrase, setRestorePassphrase] = useState("");
+  const [restoreBusy, setRestoreBusy] = useState(false);
+
+  // Feature 5B: Chrome / Edge CSV Preview Modal state
+  const [chromeCsvPath, setChromeCsvPath] = useState<string | null>(null);
+  const [chromePreview, setChromePreview] = useState<ChromeCsvPreview | null>(null);
+  const [chromeDupMode, setChromeDupMode] = useState<DuplicateMode>("skip");
+  const [chromeFolderName, setChromeFolderName] = useState("Imported from Chrome/Edge");
+  const [chromeBusy, setChromeBusy] = useState(false);
+
+  useEffect(() => {
+    void api
+      .getWindowsHelloStatus()
+      .then((h) => {
+        setHelloStatus(h);
+        setHelloRequireLaunch(h.require_master_on_launch);
+      })
+      .catch(() => setHelloStatus(null));
+  }, [status.vault_path, status.settings?.windows_hello_enabled]);
 
   // Google Authenticator 2FA Setup / Disable / Recovery
   const [totpStep, setTotpStep] = useState<"idle" | "reauth" | "scan" | "disable" | "regen">("idle");
@@ -88,15 +140,196 @@ export function SettingsView({
           lock_on_minimize_to_tray: lockOnTray,
           screen_shield_enabled: settings.screen_shield_enabled,
           global_hotkey: hotkey.trim() || "Ctrl+Alt+Space",
+          auto_type_hotkey: autoTypeHotkey.trim() || "Ctrl+Alt+A",
+          auto_type_delay_ms: Math.max(5, Math.min(200, autoTypeDelayMs)),
+          windows_hello_enabled: settings.windows_hello_enabled,
+          windows_hello_require_master_on_launch: helloRequireLaunch,
         },
         null,
       );
       await onRefreshAll();
-      onToast("Security & Windows ergonomics settings saved");
+      onToast("Security, Auto-Type & Windows ergonomics settings saved");
     } catch (e) {
       onToast(String(e), "error");
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  // --- Windows Hello Handlers ---
+
+  const handleEnableWindowsHello = async (e: FormEvent) => {
+    e.preventDefault();
+    const pw = helloMasterPw;
+    const tc = helloTotpCode.trim() || null;
+    setHelloMasterPw("");
+    setHelloTotpCode("");
+    setHelloBusy(true);
+    try {
+      const next = await api.enableWindowsHello(pw, tc, helloRequireLaunch);
+      setHelloStatus(next);
+      setHelloEnableOpen(false);
+      await onRefreshAll();
+      onToast("Windows Hello fast-unlock enabled (DPAPI user-scoped)");
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setHelloBusy(false);
+    }
+  };
+
+  const handleDisableWindowsHello = async () => {
+    setHelloBusy(true);
+    try {
+      const next = await api.disableWindowsHello();
+      setHelloStatus(next);
+      await onRefreshAll();
+      onToast("Windows Hello disabled and hello.bin removed");
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setHelloBusy(false);
+    }
+  };
+
+  const handleToggleHelloLaunchRule = async (requireOnLaunch: boolean) => {
+    setHelloRequireLaunch(requireOnLaunch);
+    try {
+      await api.updateSettings(
+        {
+          ...settings,
+          windows_hello_require_master_on_launch: requireOnLaunch,
+        },
+        null,
+      );
+      const next = await api.getWindowsHelloStatus();
+      setHelloStatus(next);
+      await onRefreshAll();
+      onToast(
+        requireOnLaunch
+          ? "Fresh app launches will require Master Password"
+          : "Windows Hello allowed immediately on fresh app launches",
+      );
+    } catch (err) {
+      onToast(String(err), "error");
+    }
+  };
+
+  // --- Full .ivbackup Bundle & Safe Restore Handlers ---
+
+  const handleCreateFullBackup = async (e: FormEvent) => {
+    e.preventDefault();
+    const mp = backupMasterPw;
+    const tc = backupTotpCode.trim() || null;
+    const bp = backupUseSeparatePw ? backupCustomPw : null;
+    setBackupMasterPw("");
+    setBackupTotpCode("");
+    setBackupCustomPw("");
+
+    if (backupUseSeparatePw && (!bp || bp.length < 12)) {
+      onToast("Backup passphrase must be at least 12 characters", "error");
+      return;
+    }
+
+    setBackupBusy(true);
+    try {
+      const dest = await api.pickSaveFile(
+        "Save Full Encrypted IronVault Backup (.ivbackup)",
+        `IronVault-Backup-${new Date().toISOString().slice(0, 10)}.ivbackup`,
+        "IronVault Full Backup",
+        ["ivbackup"],
+      );
+      if (!dest) {
+        setBackupBusy(false);
+        return;
+      }
+      const res = await api.createFullBackup(mp, tc, bp, dest);
+      setBackupModalOpen(false);
+      onToast(
+        `Saved encrypted .ivbackup (${res.total_files} files, sha256:${res.sha256.slice(0, 10)}…)`,
+      );
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handlePickRestoreBackup = async () => {
+    try {
+      const p = await api.pickOpenFile(
+        "Select IronVault Backup Bundle (.ivbackup)",
+        "IronVault Full Backup",
+        ["ivbackup"],
+      );
+      if (p) {
+        setRestoreModalPath(p);
+        setRestorePassphrase("");
+      }
+    } catch (err) {
+      onToast(String(err), "error");
+    }
+  };
+
+  const handleExecuteRestore = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!restoreModalPath || !restorePassphrase) return;
+    const bp = restorePassphrase;
+    setRestorePassphrase("");
+    setRestoreBusy(true);
+    try {
+      const res = await api.restoreFullBackup(restoreModalPath, bp);
+      setRestoreModalPath(null);
+      await onRefreshAll();
+      onToast(
+        `Restored ${res.restored_files} file(s) from v${res.app_version} backup. Vault locked — unlock fresh now.`,
+      );
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
+
+  // --- Chrome / Edge CSV Preview & Commit ---
+
+  const handleStartChromeCsvImport = async () => {
+    try {
+      const p = await api.pickOpenFile(
+        "Import Chrome / Microsoft Edge Password CSV",
+        "Chrome / Edge CSV",
+        ["csv"],
+      );
+      if (!p) return;
+      const preview = await api.previewChromeEdgeCsv(p);
+      setChromeCsvPath(p);
+      setChromePreview(preview);
+      setChromeDupMode("skip");
+      setChromeFolderName("Imported from Chrome/Edge");
+    } catch (err) {
+      onToast(String(err), "error");
+    }
+  };
+
+  const handleCommitChromeCsv = async () => {
+    if (!chromeCsvPath) return;
+    setChromeBusy(true);
+    try {
+      const res = await api.commitChromeEdgeCsv(
+        chromeCsvPath,
+        chromeDupMode,
+        chromeFolderName.trim() || null,
+      );
+      setChromeCsvPath(null);
+      setChromePreview(null);
+      await onRefreshAll();
+      onToast(
+        `Chrome/Edge import complete: ${res.imported_new} added, ${res.overwritten} overwritten, ${res.skipped_duplicates} duplicates skipped`,
+      );
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setChromeBusy(false);
     }
   };
 
@@ -595,6 +828,75 @@ export function SettingsView({
           )}
         </section>
 
+        {/* 1B. Windows Hello Fast-Unlock */}
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/10">
+                <Fingerprint className="h-5 w-5 text-indigo-400" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  Windows Hello Unlock (Fingerprint / Face / PIN)
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  {helloStatus?.availability_message ?? "Checking Windows Hello availability…"}
+                </p>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                helloStatus?.enabled_for_vault
+                  ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-300"
+                  : "border-zinc-700 bg-zinc-800 text-zinc-400"
+              }`}
+            >
+              {helloStatus?.enabled_for_vault ? "Enabled" : "Disabled"}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-3 text-[11px] text-zinc-400 leading-relaxed">
+            <strong className="text-zinc-200">Honest Security Note:</strong> Windows Hello wraps an unlock key using
+            current-user Windows DPAPI (<code className="font-mono text-zinc-300">hello.bin</code>) for daily
+            convenience. Your <strong className="text-zinc-200">Master Password</strong> remains the true cryptographic
+            root of trust and is always required for changing security settings, exporting backups, and per-item
+            re-prompt protection.
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 pt-3">
+            <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={helloRequireLaunch}
+                onChange={(e) => void handleToggleHelloLaunchRule(e.target.checked)}
+                className="h-3.5 w-3.5 accent-indigo-500 cursor-pointer"
+              />
+              <span>Require Master Password on fresh app launch (Hello for quick re-unlocks)</span>
+            </label>
+
+            {helloStatus?.enabled_for_vault ? (
+              <button
+                type="button"
+                disabled={helloBusy}
+                onClick={() => void handleDisableWindowsHello()}
+                className="rounded-lg border border-red-900/70 bg-red-950/40 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/50 cursor-pointer"
+              >
+                Disable Windows Hello
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={helloBusy || !helloStatus?.available}
+                onClick={() => setHelloEnableOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-40 cursor-pointer"
+              >
+                <Fingerprint className="h-3.5 w-3.5" />
+                Enable Windows Hello
+              </button>
+            )}
+          </div>
+        </section>
+
         {/* 2. Windows Native Security & Ergonomics */}
         <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
           <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
@@ -669,6 +971,31 @@ export function SettingsView({
               />
             </div>
 
+            <div>
+              <label className="block text-zinc-400 mb-1.5">Global Auto-Type Hotkey</label>
+              <input
+                type="text"
+                value={autoTypeHotkey}
+                onChange={(e) => setAutoTypeHotkey(e.target.value)}
+                placeholder="Ctrl+Alt+A"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-zinc-400 mb-1.5">
+                Auto-Type Inter-Keystroke Delay (ms)
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={200}
+                value={autoTypeDelayMs}
+                onChange={(e) => setAutoTypeDelayMs(Number(e.target.value))}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              />
+            </div>
+
             <label className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/70 px-3.5 py-2 mt-5 cursor-pointer">
               <span className="text-zinc-300">Lock when minimizing to System Tray</span>
               <input
@@ -678,6 +1005,50 @@ export function SettingsView({
                 className="h-4 w-4 accent-cyan-500 cursor-pointer"
               />
             </label>
+          </div>
+
+          {/* Keyboard Shortcuts Reference */}
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3.5 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+              <Keyboard className="h-3.5 w-3.5 text-cyan-400" />
+              Keyboard Shortcuts Reference (Unlocked)
+            </div>
+            <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-[11px] text-zinc-400">
+              <div className="flex justify-between">
+                <span>Search Vault</span>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">Ctrl+K</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Lock Immediately</span>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">Ctrl+L</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Navigate Item List</span>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">↑ / ↓</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Copy Username / Email</span>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">Ctrl+Shift+U</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Copy Password / Secret</span>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">Ctrl+Shift+P</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Copy Live 2FA Code</span>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">Ctrl+Shift+T</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Auto-Type Selected Login</span>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">Ctrl+Shift+A</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Global Auto-Type Picker</span>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">
+                  {autoTypeHotkey || "Ctrl+Alt+A"}
+                </kbd>
+              </div>
+            </div>
           </div>
 
           <div className="flex items-center justify-between pt-1">
@@ -810,9 +1181,16 @@ export function SettingsView({
             <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 space-y-2.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
                 <Upload className="h-3.5 w-3.5 text-cyan-400" />
-                Import From Other Managers
+                Import From Browsers & Managers
               </div>
               <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleStartChromeCsvImport()}
+                  className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-left text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                >
+                  Import Chrome / Microsoft Edge CSV (Preview & Dedup)…
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleImport("bitwarden_json")}
@@ -839,25 +1217,45 @@ export function SettingsView({
 
             <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 space-y-2.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
-                <Download className="h-3.5 w-3.5 text-emerald-400" />
-                Encrypted Export (Re-Auth Required)
+                <Archive className="h-3.5 w-3.5 text-emerald-400" />
+                Full Backup Bundle & Restore
               </div>
               <p className="text-[11px] text-zinc-400">
-                Requires Master Password{status.totp_required ? " + Google Authenticator code" : ""}. Never exports plaintext to disk.
+                Bundles <code className="font-mono text-zinc-300">personal.vault</code> +{" "}
+                <code className="font-mono text-zinc-300">media/</code> +{" "}
+                <code className="font-mono text-zinc-300">attachments/</code> + SHA-256 manifest in one Argon2id + AES-256-GCM file.
               </p>
               <div className="flex flex-col gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setExportModal("vault")}
-                  className="rounded-lg border border-emerald-700/60 bg-emerald-950/30 px-3 py-2 text-left text-xs font-medium text-emerald-300 hover:bg-emerald-900/40 cursor-pointer"
+                  onClick={() => setBackupModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3 py-2 text-left text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
                 >
-                  Export Encrypted .vault Backup Copy…
+                  <Archive className="h-3.5 w-3.5" />
+                  Create Full Encrypted Backup (.ivbackup)…
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handlePickRestoreBackup()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left text-xs font-medium text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Verify & Restore from .ivbackup…
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExportModal("vault")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-left text-xs text-zinc-300 hover:border-cyan-500/40 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export .vault File Only…
                 </button>
                 <button
                   type="button"
                   onClick={() => setExportModal("json")}
-                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-left text-xs font-medium text-zinc-200 hover:border-cyan-500/40 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-left text-xs text-zinc-300 hover:border-cyan-500/40 cursor-pointer"
                 >
+                  <Download className="h-3.5 w-3.5" />
                   Export Password-Protected JSON…
                 </button>
               </div>
@@ -866,7 +1264,7 @@ export function SettingsView({
         </section>
 
         <footer className="rounded-xl border border-zinc-800/80 bg-zinc-900/30 px-4 py-3 flex items-center justify-between text-xs text-zinc-500">
-          <span>IronVault v1.0.0 — Personal Offline Password Manager</span>
+          <span>IronVault v1.1.0 — Personal Offline Password Manager</span>
           <span>
             Made by <strong className="font-medium text-zinc-300">Muhammad Aneeq Khan</strong>
           </span>
@@ -1055,6 +1453,332 @@ export function SettingsView({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-40 cursor-pointer"
               >
                 <CheckCircle2 className="h-4 w-4" /> Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Enable Windows Hello Re-Auth Modal */}
+      {helloEnableOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleEnableWindowsHello}
+            className="w-full max-w-md rounded-2xl border border-indigo-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Fingerprint className="h-4 w-4 text-indigo-400" />
+              Enable Windows Hello Fast-Unlock
+            </div>
+            <p className="text-xs text-zinc-400">
+              Re-verify your Master Password{status.totp_required ? " and 6-digit 2FA code" : ""}, then approve the Windows Hello prompt.
+            </p>
+            <div className="space-y-3 text-xs">
+              <input
+                type="password"
+                value={helloMasterPw}
+                onChange={(e) => setHelloMasterPw(e.target.value)}
+                placeholder="Master Password"
+                autoFocus
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              />
+              {status.totp_required && (
+                <input
+                  type="text"
+                  value={helloTotpCode}
+                  onChange={(e) => setHelloTotpCode(e.target.value)}
+                  placeholder="Live 6-digit Google Authenticator Code"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-cyan-300"
+                />
+              )}
+              <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={helloRequireLaunch}
+                  onChange={(e) => setHelloRequireLaunch(e.target.checked)}
+                  className="accent-indigo-500"
+                />
+                <span>Require Master Password on fresh app launch</span>
+              </label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setHelloEnableOpen(false);
+                  setHelloMasterPw("");
+                  setHelloTotpCode("");
+                }}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  helloBusy ||
+                  !helloMasterPw ||
+                  (status.totp_required && helloTotpCode.trim().length < 6)
+                }
+                className="rounded-lg bg-indigo-500 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50 cursor-pointer"
+              >
+                {helloBusy ? "Verifying Windows Hello…" : "Verify & Enable"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Full .ivbackup Creation Modal */}
+      {backupModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleCreateFullBackup}
+            className="w-full max-w-md rounded-2xl border border-emerald-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Archive className="h-4 w-4 text-emerald-400" />
+              Create Full Encrypted Backup (.ivbackup)
+            </div>
+            <p className="text-xs text-zinc-400">
+              Packages <code className="font-mono text-zinc-200">personal.vault</code>,{" "}
+              <code className="font-mono text-zinc-200">media/</code>,{" "}
+              <code className="font-mono text-zinc-200">attachments/</code>, and a SHA-256 manifest into an Argon2id + AES-256-GCM archive.
+            </p>
+            <div className="space-y-3 text-xs">
+              <input
+                type="password"
+                value={backupMasterPw}
+                onChange={(e) => setBackupMasterPw(e.target.value)}
+                placeholder="Master Password"
+                autoFocus
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              />
+              {status.totp_required && (
+                <input
+                  type="text"
+                  value={backupTotpCode}
+                  onChange={(e) => setBackupTotpCode(e.target.value)}
+                  placeholder="Live 6-digit Google Authenticator Code"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-cyan-300"
+                />
+              )}
+              <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={backupUseSeparatePw}
+                  onChange={(e) => setBackupUseSeparatePw(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>Encrypt backup with a separate Backup Passphrase</span>
+              </label>
+              {backupUseSeparatePw && (
+                <input
+                  type="password"
+                  value={backupCustomPw}
+                  onChange={(e) => setBackupCustomPw(e.target.value)}
+                  placeholder="Backup Passphrase (min 12 chars)"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+                />
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBackupModalOpen(false);
+                  setBackupMasterPw("");
+                  setBackupTotpCode("");
+                  setBackupCustomPw("");
+                }}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  backupBusy ||
+                  !backupMasterPw ||
+                  (status.totp_required && backupTotpCode.trim().length < 6) ||
+                  (backupUseSeparatePw && backupCustomPw.length < 12)
+                }
+                className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+              >
+                {backupBusy ? "Packaging & Encrypting…" : "Choose Location & Backup"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Restore from .ivbackup Modal */}
+      {restoreModalPath && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleExecuteRestore}
+            className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <RotateCcw className="h-4 w-4 text-amber-400" />
+              Verify & Restore Full Backup
+            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              IronVault verifies the GCM tag and every file&apos;s SHA-256 checksum before snapshotting your current data into{" "}
+              <code className="font-mono text-zinc-200">pre-restore-backup/</code> and restoring atomically. The vault will lock afterwards so you unlock fresh.
+            </p>
+            <div className="truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-400">
+              {restoreModalPath}
+            </div>
+            <input
+              type="password"
+              value={restorePassphrase}
+              onChange={(e) => setRestorePassphrase(e.target.value)}
+              placeholder="Backup Passphrase (or Master Password used to encrypt backup)"
+              autoFocus
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRestoreModalPath(null);
+                  setRestorePassphrase("");
+                }}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={restoreBusy || !restorePassphrase}
+                className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+              >
+                {restoreBusy ? "Verifying & Restoring…" : "Verify & Restore Now"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Chrome / Microsoft Edge CSV Pre-Import Preview Modal */}
+      {chromePreview && chromeCsvPath && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-cyan-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Upload className="h-4 w-4 text-cyan-400" />
+              Chrome / Edge CSV Import Preview
+            </div>
+
+            <div className="grid grid-cols-4 gap-2 text-center">
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                <div className="font-mono text-lg font-bold text-zinc-100">{chromePreview.total_rows}</div>
+                <div className="text-[10px] text-zinc-500">Total Rows</div>
+              </div>
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5">
+                <div className="font-mono text-lg font-bold text-emerald-300">{chromePreview.new_rows}</div>
+                <div className="text-[10px] text-zinc-400">New Logins</div>
+              </div>
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5">
+                <div className="font-mono text-lg font-bold text-amber-300">{chromePreview.duplicates.length}</div>
+                <div className="text-[10px] text-zinc-400">Duplicates</div>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5">
+                <div className="font-mono text-lg font-bold text-zinc-400">{chromePreview.skipped.length}</div>
+                <div className="text-[10px] text-zinc-500">Skipped</div>
+              </div>
+            </div>
+
+            {chromePreview.duplicates.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-amber-300">
+                  Detected Duplicates (matching normalized URL host + username):
+                </div>
+                <div className="max-h-28 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 space-y-1 text-[11px]">
+                  {chromePreview.duplicates.slice(0, 20).map((d, idx) => (
+                    <div key={idx} className="flex justify-between gap-2 text-zinc-300">
+                      <span className="truncate">
+                        Line {d.line_number}: <strong>{d.title}</strong> ({d.username})
+                      </span>
+                      <span className="shrink-0 font-mono text-zinc-500">{d.host}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {chromePreview.skipped.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-medium text-zinc-400">
+                  Malformed / Empty Rows Skipped:
+                </div>
+                <div className="max-h-20 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-[11px] text-zinc-500 space-y-0.5">
+                  {chromePreview.skipped.slice(0, 15).map((s, idx) => (
+                    <div key={idx}>
+                      Line {s.line_number}: {s.reason}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block text-zinc-400 mb-1">Duplicate Handling</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ["skip", "Skip Duplicates"],
+                      ["keep_both", "Keep Both"],
+                      ["overwrite", "Overwrite Existing"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setChromeDupMode(val)}
+                      className={`rounded-lg border px-2.5 py-2 text-xs font-medium cursor-pointer ${
+                        chromeDupMode === val
+                          ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-200"
+                          : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-zinc-400 mb-1">Target Folder (optional)</label>
+                <input
+                  type="text"
+                  value={chromeFolderName}
+                  onChange={(e) => setChromeFolderName(e.target.value)}
+                  placeholder="Leave blank for No Folder"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setChromeCsvPath(null);
+                  setChromePreview(null);
+                }}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={chromeBusy || chromePreview.valid_rows === 0}
+                onClick={() => void handleCommitChromeCsv()}
+                className="rounded-lg bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
+              >
+                {chromeBusy ? "Importing…" : `Import ${chromePreview.valid_rows} Row(s)`}
               </button>
             </div>
           </div>

@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   FileKey2,
+  Fingerprint,
   FolderOpen,
   KeyRound,
   Lock,
@@ -12,7 +13,7 @@ import {
   Smartphone,
 } from "lucide-react";
 import { api } from "../api";
-import type { VaultStatusDto } from "../types";
+import type { HelloStatusDto, VaultStatusDto } from "../types";
 import { AuthHeroPanel } from "./AuthHeroPanel";
 
 interface UnlockScreenProps {
@@ -32,8 +33,17 @@ export function UnlockScreen({
   const [totpCode, setTotpCode] = useState("");
   const [useRecovery, setUseRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [helloBusy, setHelloBusy] = useState(false);
+  const [helloStatus, setHelloStatus] = useState<HelloStatusDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(status.rate_limit_wait_secs);
+
+  useEffect(() => {
+    void api
+      .getWindowsHelloStatus()
+      .then(setHelloStatus)
+      .catch(() => setHelloStatus(null));
+  }, [status.vault_path, status.state]);
 
   useEffect(() => {
     setCooldown(status.rate_limit_wait_secs);
@@ -123,6 +133,25 @@ export function UnlockScreen({
       setCooldown(next.rate_limit_wait_secs);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleWindowsHelloUnlock = async () => {
+    if (helloBusy || busy || cooldown > 0) return;
+    setError(null);
+    setHelloBusy(true);
+    try {
+      const res = await api.unlockWithWindowsHello();
+      if (res.purged_trash_count > 0) {
+        onToast(`Purged ${res.purged_trash_count} expired item(s) from Trash`);
+      }
+      await onStatusChanged();
+    } catch (err) {
+      setError(String(err));
+      const next = await api.getVaultStatus();
+      setCooldown(next.rate_limit_wait_secs);
+    } finally {
+      setHelloBusy(false);
     }
   };
 
@@ -255,7 +284,7 @@ export function UnlockScreen({
 
             <button
               type="submit"
-              disabled={busy || cooldown > 0 || !password}
+              disabled={busy || helloBusy || cooldown > 0 || !password}
               className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 transition-colors cursor-pointer"
             >
               <KeyRound className="h-4 w-4" />
@@ -267,6 +296,25 @@ export function UnlockScreen({
                     ? "Continue to 2FA Verification"
                     : "Unlock Vault"}
             </button>
+
+            {helloStatus?.enabled_for_vault && helloStatus.available && (
+              helloStatus.can_unlock_now ? (
+                <button
+                  type="button"
+                  disabled={busy || helloBusy || cooldown > 0}
+                  onClick={() => void handleWindowsHelloUnlock()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-4 py-2.5 text-sm font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Fingerprint className="h-4 w-4 text-indigo-300" />
+                  {helloBusy ? "Waiting for Windows Hello…" : "Unlock with Windows Hello"}
+                </button>
+              ) : (
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-center text-[11px] text-zinc-400">
+                  <Fingerprint className="inline h-3.5 w-3.5 text-indigo-400 mr-1 -mt-0.5" />
+                  Windows Hello is enabled — unlock with Master Password once on this fresh launch, then use Windows Hello for quick re-unlocks.
+                </div>
+              )
+            )}
           </form>
         ) : (
           <form onSubmit={handleTotpSubmit} className="mt-6 space-y-4">

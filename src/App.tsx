@@ -13,6 +13,7 @@ import {
   Layers,
   Lock,
   Minus,
+  Paperclip,
   Plus,
   Search,
   Settings,
@@ -22,18 +23,23 @@ import {
   Smartphone,
   Star,
   Trash2,
+  UserSquare2,
   WifiOff,
   X,
 } from "lucide-react";
 import { api } from "./api";
+import { AuthenticatorView } from "./components/AuthenticatorView";
+import { AutoTypePickerModal } from "./components/AutoTypePickerModal";
 import { GeneratorView } from "./components/GeneratorView";
 import { HealthAuditView } from "./components/HealthAuditView";
 import { ItemInspector } from "./components/ItemInspector";
 import { MediaGalleryView } from "./components/MediaGalleryView";
+import { RepromptModal } from "./components/RepromptModal";
 import { SettingsView } from "./components/SettingsView";
 import { SetupWizard } from "./components/SetupWizard";
 import { UnlockScreen } from "./components/UnlockScreen";
 import type {
+  CapturedWindow,
   Folder,
   ItemData,
   MediaItem,
@@ -47,10 +53,18 @@ type NavSection =
   | { kind: "type"; itemType: ItemData["type"] }
   | { kind: "folder"; folderId: string }
   | { kind: "media" }
+  | { kind: "authenticator" }
   | { kind: "trash" }
   | { kind: "audit" }
   | { kind: "generator" }
   | { kind: "settings" };
+
+interface RepromptRequestState {
+  itemId: string;
+  title: string;
+  actionLabel: string;
+  onCleared: () => Promise<void> | void;
+}
 
 interface ToastMsg {
   id: number;
@@ -73,6 +87,8 @@ function makeBlankItem(type: ItemData["type"], folderId: string | null): VaultIt
         custom_fields: [],
         password_history: [],
         password_updated_at: now,
+        auto_type_sequence: null,
+        auto_type_window_patterns: [],
       };
       break;
     case "card":
@@ -101,6 +117,29 @@ function makeBlankItem(type: ItemData["type"], folderId: string | null): VaultIt
         notes: "",
       };
       break;
+    case "identity":
+      data = {
+        type: "identity",
+        full_name: "",
+        prefix: "",
+        username: "",
+        email: "",
+        phone: "",
+        company: "",
+        address1: "",
+        address2: "",
+        city: "",
+        state: "",
+        postal_code: "",
+        country: "",
+        national_id: "",
+        passport_number: "",
+        drivers_license: "",
+        tax_id: "",
+        custom_fields: [],
+        notes: "",
+      };
+      break;
   }
   return {
     id: "",
@@ -109,6 +148,8 @@ function makeBlankItem(type: ItemData["type"], folderId: string | null): VaultIt
     folder_id: folderId,
     tags: [],
     data,
+    reprompt: false,
+    attachments: [],
     created_at: now,
     updated_at: now,
     deleted_at: null,
@@ -128,6 +169,11 @@ export default function App() {
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [toast, setToast] = useState<ToastMsg | null>(null);
+  const [repromptReq, setRepromptReq] = useState<RepromptRequestState | null>(null);
+  const [autotypeOpen, setAutotypeOpen] = useState(false);
+  const [autotypeTarget, setAutotypeTarget] = useState<CapturedWindow | null>(null);
+  const [queuedAutotypeTarget, setQueuedAutotypeTarget] = useState<CapturedWindow | null>(null);
+  const [hasQueuedAutotype, setHasQueuedAutotype] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -150,7 +196,21 @@ export default function App() {
     setDraftNewItem(null);
     setSearch("");
     setNewMenuOpen(false);
+    setRepromptReq(null);
+    setAutotypeOpen(false);
   }, []);
+
+  const requestReprompt = useCallback(
+    (
+      itemId: string,
+      title: string,
+      actionLabel: string,
+      onCleared: () => Promise<void> | void,
+    ) => {
+      setRepromptReq({ itemId, title, actionLabel, onCleared });
+    },
+    [],
+  );
 
   const refreshAll = useCallback(async () => {
     const st = await api.getVaultStatus();
@@ -185,6 +245,8 @@ export default function App() {
         showToast("Vault auto-locked on Windows session lock");
       } else if (reason === "windows_power_suspend") {
         showToast("Vault auto-locked on system sleep/hibernate");
+      } else if (reason === "backup_restored") {
+        showToast("Backup restored — unlock fresh with your Master Password");
       }
     });
 
@@ -193,7 +255,8 @@ export default function App() {
         prev.kind === "audit" ||
         prev.kind === "generator" ||
         prev.kind === "settings" ||
-        prev.kind === "media"
+        prev.kind === "media" ||
+        prev.kind === "authenticator"
           ? { kind: "all" }
           : prev,
       );
@@ -203,44 +266,41 @@ export default function App() {
       }, 50);
     });
 
+    const unlistenAutotypePromise = listen<CapturedWindow | null>(
+      "autotype-triggered",
+      (event) => {
+        const cap = event.payload ?? null;
+        void api.getVaultStatus().then((st) => {
+          if (st.state === "unlocked") {
+            setAutotypeTarget(cap);
+            setAutotypeOpen(true);
+          } else {
+            setQueuedAutotypeTarget(cap);
+            setHasQueuedAutotype(true);
+            showToast("Unlock IronVault to complete Global Auto-Type");
+          }
+        });
+      },
+    );
+
     return () => {
       void unlistenLockPromise.then((fn) => fn());
       void unlistenSummonPromise.then((fn) => fn());
+      void unlistenAutotypePromise.then((fn) => fn());
     };
   }, [wipeUiSecrets, showToast]);
 
-  // Global in-app keyboard shortcuts: Ctrl+K (search), Ctrl+L (quick lock)
+  // If Global Auto-Type was triggered while locked, open picker immediately once unlocked
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        if (status?.state === "unlocked") {
-          setNav((prev) =>
-            prev.kind === "audit" ||
-            prev.kind === "generator" ||
-            prev.kind === "settings" ||
-            prev.kind === "media"
-              ? { kind: "all" }
-              : prev,
-          );
-          window.setTimeout(() => {
-            searchInputRef.current?.focus();
-            searchInputRef.current?.select();
-          }, 20);
-        }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
-        e.preventDefault();
-        if (status?.state === "unlocked" || status?.state === "pending_totp") {
-          void api.lockVault().then(() => {
-            wipeUiSecrets();
-            return api.getVaultStatus().then(setStatus);
-          });
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [status?.state, wipeUiSecrets]);
+    if (status?.state === "unlocked" && hasQueuedAutotype) {
+      setAutotypeTarget(queuedAutotypeTarget);
+      setAutotypeOpen(true);
+      setHasQueuedAutotype(false);
+      setQueuedAutotypeTarget(null);
+    }
+  }, [status?.state, hasQueuedAutotype, queuedAutotypeTarget]);
+
+  // Global in-app keyboard shortcuts are handled below once filteredItems & selectedItem are computed.
 
   const handleProtectedCopy = useCallback(
     async (secret: string, label: string) => {
@@ -308,6 +368,12 @@ export default function App() {
       } else if (it.data.type === "recovery_key") {
         if (it.data.identifier.toLowerCase().includes(q)) return true;
         if (it.data.key_type.toLowerCase().includes(q)) return true;
+      } else if (it.data.type === "identity") {
+        if (it.data.full_name.toLowerCase().includes(q)) return true;
+        if (it.data.email.toLowerCase().includes(q)) return true;
+        if (it.data.company.toLowerCase().includes(q)) return true;
+        if (it.data.username.toLowerCase().includes(q)) return true;
+        if (it.data.phone.toLowerCase().includes(q)) return true;
       }
       return false;
     });
@@ -323,6 +389,161 @@ export default function App() {
     () => mediaItems.filter((m) => m.deleted_at === null).length,
     [mediaItems],
   );
+
+  const authenticatorCount = useMemo(
+    () =>
+      activeItems.filter(
+        (i) => i.data.type === "login" && !!i.data.totp_secret?.trim(),
+      ).length,
+    [activeItems],
+  );
+
+  const handleDirectAutoType = useCallback(
+    async (item: VaultItem) => {
+      try {
+        await api.executeAutoType(item.id, null);
+        showToast(`Auto-Typed "${item.title}"`);
+      } catch (e) {
+        const msg = String(e);
+        if (msg.toLowerCase().includes("re-verification")) {
+          requestReprompt(item.id, item.title, "Auto-Type this login", async () => {
+            await api.executeAutoType(item.id, null);
+            showToast(`Auto-Typed "${item.title}"`);
+          });
+        } else {
+          showToast(msg, "error");
+        }
+      }
+    },
+    [showToast, requestReprompt],
+  );
+
+  const handleShortcutCopyField = useCallback(
+    async (item: VaultItem, field: "username" | "password" | "totp") => {
+      try {
+        const [label, secs] = await api.copyItemField(item.id, field);
+        showToast(`Copied ${label} (hidden from Win+V, clears in ${secs}s)`);
+      } catch (e) {
+        const msg = String(e);
+        if (msg.toLowerCase().includes("re-verification")) {
+          requestReprompt(item.id, item.title, `copy ${field}`, async () => {
+            const [label, secs] = await api.copyItemField(item.id, field);
+            showToast(`Copied ${label} (hidden from Win+V, clears in ${secs}s)`);
+          });
+        } else {
+          showToast(msg, "error");
+        }
+      }
+    },
+    [showToast, requestReprompt],
+  );
+
+  // Global in-app keyboard shortcuts (Ctrl+K, Ctrl+L, ArrowUp/Down, Ctrl+Shift+U/P/T/A)
+  useEffect(() => {
+    const isEditableTarget = (el: EventTarget | null): boolean => {
+      const node = el as HTMLElement | null;
+      if (!node) return false;
+      const tag = node.tagName;
+      return (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        node.isContentEditable
+      );
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === "k") {
+        e.preventDefault();
+        if (status?.state === "unlocked") {
+          setNav((prev) =>
+            prev.kind === "audit" ||
+            prev.kind === "generator" ||
+            prev.kind === "settings" ||
+            prev.kind === "media" ||
+            prev.kind === "authenticator"
+              ? { kind: "all" }
+              : prev,
+          );
+          window.setTimeout(() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          }, 20);
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === "l") {
+        e.preventDefault();
+        if (status?.state === "unlocked" || status?.state === "pending_totp") {
+          void api.lockVault().then(() => {
+            wipeUiSecrets();
+            return api.getVaultStatus().then(setStatus);
+          });
+        }
+        return;
+      }
+
+      if (status?.state !== "unlocked" || repromptReq || autotypeOpen) return;
+      if (isEditableTarget(e.target)) return;
+
+      const inItemList =
+        nav.kind !== "audit" &&
+        nav.kind !== "generator" &&
+        nav.kind !== "settings" &&
+        nav.kind !== "media" &&
+        nav.kind !== "authenticator";
+
+      if (inItemList && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        if (filteredItems.length === 0) return;
+        e.preventDefault();
+        const curIdx = filteredItems.findIndex((i) => i.id === selectedId);
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? curIdx < 0
+              ? 0
+              : Math.min(filteredItems.length - 1, curIdx + 1)
+            : curIdx <= 0
+              ? 0
+              : curIdx - 1;
+        setDraftNewItem(null);
+        setSelectedId(filteredItems[nextIdx].id);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && selectedItem && selectedItem.id) {
+        if (key === "u") {
+          e.preventDefault();
+          void handleShortcutCopyField(selectedItem, "username");
+        } else if (key === "p") {
+          e.preventDefault();
+          void handleShortcutCopyField(selectedItem, "password");
+        } else if (key === "t") {
+          e.preventDefault();
+          void handleShortcutCopyField(selectedItem, "totp");
+        } else if (key === "a" && selectedItem.data.type === "login") {
+          e.preventDefault();
+          void handleDirectAutoType(selectedItem);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    status?.state,
+    wipeUiSecrets,
+    repromptReq,
+    autotypeOpen,
+    nav.kind,
+    filteredItems,
+    selectedId,
+    selectedItem,
+    handleShortcutCopyField,
+    handleDirectAutoType,
+  ]);
 
   const handleSaveItem = async (item: VaultItem) => {
     const saved = await api.upsertItem(item);
@@ -354,6 +575,7 @@ export default function App() {
   const screenShieldOn = status.settings?.screen_shield_enabled ?? true;
   const isVaultToolView =
     nav.kind === "media" ||
+    nav.kind === "authenticator" ||
     nav.kind === "audit" ||
     nav.kind === "generator" ||
     nav.kind === "settings";
@@ -505,12 +727,26 @@ export default function App() {
                   label="Keys & Seeds"
                   badge={activeItems.filter((i) => i.data.type === "recovery_key").length}
                 />
+                <NavButton
+                  active={nav.kind === "type" && nav.itemType === "identity"}
+                  onClick={() => setNav({ kind: "type", itemType: "identity" })}
+                  icon={<UserSquare2 className="h-4 w-4 text-sky-400" />}
+                  label="Identities"
+                  badge={activeItems.filter((i) => i.data.type === "identity").length}
+                />
               </div>
 
               <div className="mt-4 mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Media Vault
+                Dedicated Vaults
               </div>
               <div className="space-y-0.5">
+                <NavButton
+                  active={nav.kind === "authenticator"}
+                  onClick={() => setNav({ kind: "authenticator" })}
+                  icon={<Smartphone className="h-4 w-4 text-cyan-400" />}
+                  label="Authenticator"
+                  badge={authenticatorCount}
+                />
                 <NavButton
                   active={nav.kind === "media"}
                   onClick={() => setNav({ kind: "media" })}
@@ -615,7 +851,7 @@ export default function App() {
                   label="Settings"
                 />
                 <div className="pt-2.5 px-2 text-[10px] leading-relaxed text-zinc-500">
-                  <div className="font-medium text-zinc-400">IronVault v1.0.0</div>
+                  <div className="font-medium text-zinc-400">IronVault v1.1.0</div>
                   <div>Made by Muhammad Aneeq Khan</div>
                 </div>
               </div>
@@ -624,6 +860,12 @@ export default function App() {
             {/* Pane 2 & 3: Either Full-Pane Tool View OR Searchable List + Inspector */}
             {isVaultToolView ? (
               <div className="flex-1 min-w-0">
+                {nav.kind === "authenticator" && (
+                  <AuthenticatorView
+                    onRequestReprompt={requestReprompt}
+                    onToast={showToast}
+                  />
+                )}
                 {nav.kind === "media" && (
                   <MediaGalleryView
                     mediaItems={mediaItems}
@@ -711,6 +953,7 @@ export default function App() {
                               [
                                 ["login", "Login", KeyRound, "text-cyan-400"],
                                 ["card", "Credit / Debit Card", CreditCard, "text-emerald-400"],
+                                ["identity", "Identity / IDs", UserSquare2, "text-sky-400"],
                                 ["secure_note", "Secure Note", FileText, "text-violet-400"],
                                 ["recovery_key", "Recovery / SSH Key", Shield, "text-amber-400"],
                               ] as const
@@ -755,7 +998,9 @@ export default function App() {
                               ? `${it.data.brand || "Card"} •••• ${it.data.number.slice(-4)}`
                               : it.data.type === "recovery_key"
                                 ? it.data.key_type
-                                : "Secure Note";
+                                : it.data.type === "identity"
+                                  ? it.data.full_name || it.data.email || "Identity"
+                                  : "Secure Note";
                         const hasTotp =
                           it.data.type === "login" && !!it.data.totp_secret;
 
@@ -780,6 +1025,9 @@ export default function App() {
                               {it.data.type === "card" && (
                                 <CreditCard className="h-4 w-4 text-emerald-400" />
                               )}
+                              {it.data.type === "identity" && (
+                                <UserSquare2 className="h-4 w-4 text-sky-400" />
+                              )}
                               {it.data.type === "secure_note" && (
                                 <FileText className="h-4 w-4 text-violet-400" />
                               )}
@@ -792,6 +1040,18 @@ export default function App() {
                                 <span className="truncate text-xs font-medium text-zinc-100">
                                   {it.title}
                                 </span>
+                                {it.reprompt && (
+                                  <Lock
+                                    className="h-3 w-3 shrink-0 text-amber-400"
+                                    aria-label="Master Password Re-prompt Protected"
+                                  />
+                                )}
+                                {it.attachments && it.attachments.length > 0 && (
+                                  <Paperclip
+                                    className="h-3 w-3 shrink-0 text-zinc-400"
+                                    aria-label="Has Encrypted Attachments"
+                                  />
+                                )}
                                 {it.favorite && (
                                   <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400" />
                                 )}
@@ -843,6 +1103,10 @@ export default function App() {
                       showToast("Item permanently purged");
                     }}
                     onCopy={handleProtectedCopy}
+                    onRefreshAll={refreshAll}
+                    onRequestReprompt={requestReprompt}
+                    onDirectAutoType={handleDirectAutoType}
+                    onToast={showToast}
                   />
                 </section>
               </>
@@ -850,6 +1114,34 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* Global Auto-Type Picker Modal */}
+      {autotypeOpen && status.state === "unlocked" && (
+        <AutoTypePickerModal
+          initialTarget={autotypeTarget}
+          onRequestReprompt={requestReprompt}
+          onClose={() => {
+            setAutotypeOpen(false);
+            setAutotypeTarget(null);
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Per-Item Master Password Re-prompt Modal */}
+      {repromptReq && status.state === "unlocked" && (
+        <RepromptModal
+          itemId={repromptReq.itemId}
+          itemTitle={repromptReq.title}
+          actionLabel={repromptReq.actionLabel}
+          onSuccess={async () => {
+            const cb = repromptReq.onCleared;
+            setRepromptReq(null);
+            await cb();
+          }}
+          onCancel={() => setRepromptReq(null)}
+        />
+      )}
 
       {/* Toast Notification Pill */}
       {toast && (

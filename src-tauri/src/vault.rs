@@ -50,6 +50,17 @@ pub struct PasswordHistoryEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct AttachmentMeta {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: String,
+    #[zeroize(skip)]
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct LoginData {
     pub username: String,
     pub password: String,
@@ -59,6 +70,10 @@ pub struct LoginData {
     pub custom_fields: Vec<CustomField>,
     pub password_history: Vec<PasswordHistoryEntry>,
     pub password_updated_at: String,
+    #[serde(default)]
+    pub auto_type_sequence: Option<String>,
+    #[serde(default)]
+    pub auto_type_window_patterns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -87,6 +102,29 @@ pub struct RecoveryKeyData {
     pub notes: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct IdentityData {
+    pub full_name: String,
+    pub prefix: String,
+    pub username: String,
+    pub email: String,
+    pub phone: String,
+    pub company: String,
+    pub address1: String,
+    pub address2: String,
+    pub city: String,
+    pub state: String,
+    pub postal_code: String,
+    pub country: String,
+    pub national_id: String,
+    pub passport_number: String,
+    pub drivers_license: String,
+    pub tax_id: String,
+    #[serde(default)]
+    pub custom_fields: Vec<CustomField>,
+    pub notes: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ItemData {
@@ -94,6 +132,7 @@ pub enum ItemData {
     Card(CardData),
     SecureNote(SecureNoteData),
     RecoveryKey(RecoveryKeyData),
+    Identity(IdentityData),
 }
 
 impl Zeroize for ItemData {
@@ -103,6 +142,7 @@ impl Zeroize for ItemData {
             ItemData::Card(d) => d.zeroize(),
             ItemData::SecureNote(d) => d.zeroize(),
             ItemData::RecoveryKey(d) => d.zeroize(),
+            ItemData::Identity(d) => d.zeroize(),
         }
     }
 }
@@ -115,9 +155,70 @@ pub struct VaultItem {
     pub folder_id: Option<String>,
     pub tags: Vec<String>,
     pub data: ItemData,
+    #[serde(default)]
+    pub reprompt: bool,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentMeta>,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
+}
+
+impl VaultItem {
+    /// Returns a redacted copy of a `reprompt: true` item so secret fields are never
+    /// transmitted to the frontend before Master Password re-verification in Rust.
+    pub fn redacted_for_reprompt(&self) -> Self {
+        let mut copy = self.clone();
+        match &mut copy.data {
+            ItemData::Login(l) => {
+                l.password.clear();
+                l.totp_secret = l.totp_secret.as_ref().map(|_| "PROTECTED".to_string());
+                l.notes.clear();
+                l.password_history.clear();
+                for f in &mut l.custom_fields {
+                    if f.field_type == CustomFieldType::Hidden {
+                        f.value.clear();
+                    }
+                }
+            }
+            ItemData::Card(c) => {
+                let last4 = c
+                    .number
+                    .chars()
+                    .filter(|ch| ch.is_ascii_digit())
+                    .collect::<String>();
+                c.number = if last4.len() >= 4 {
+                    format!("••••{}", &last4[last4.len() - 4..])
+                } else {
+                    String::new()
+                };
+                c.cvv.clear();
+                c.pin.clear();
+                c.notes.clear();
+            }
+            ItemData::SecureNote(n) => {
+                n.content.clear();
+            }
+            ItemData::RecoveryKey(k) => {
+                k.secret_value.clear();
+                k.passphrase.clear();
+                k.notes.clear();
+            }
+            ItemData::Identity(id) => {
+                id.national_id.clear();
+                id.passport_number.clear();
+                id.drivers_license.clear();
+                id.tax_id.clear();
+                id.notes.clear();
+                for f in &mut id.custom_fields {
+                    if f.field_type == CustomFieldType::Hidden {
+                        f.value.clear();
+                    }
+                }
+            }
+        }
+        copy
+    }
 }
 
 impl Zeroize for VaultItem {
@@ -125,6 +226,10 @@ impl Zeroize for VaultItem {
         self.title.zeroize();
         self.tags.zeroize();
         self.data.zeroize();
+        for a in &mut self.attachments {
+            a.zeroize();
+        }
+        self.attachments.clear();
     }
 }
 
@@ -183,6 +288,18 @@ pub struct Folder {
     pub name: String,
 }
 
+fn default_auto_type_hotkey() -> String {
+    "Ctrl+Alt+A".to_string()
+}
+
+fn default_auto_type_delay_ms() -> u64 {
+    20
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VaultSettings {
     pub idle_timeout_secs: u64,
@@ -190,6 +307,14 @@ pub struct VaultSettings {
     pub lock_on_minimize_to_tray: bool,
     pub screen_shield_enabled: bool,
     pub global_hotkey: String,
+    #[serde(default = "default_auto_type_hotkey")]
+    pub auto_type_hotkey: String,
+    #[serde(default = "default_auto_type_delay_ms")]
+    pub auto_type_delay_ms: u64,
+    #[serde(default)]
+    pub windows_hello_enabled: bool,
+    #[serde(default = "default_true")]
+    pub windows_hello_require_master_on_launch: bool,
 }
 
 impl Default for VaultSettings {
@@ -200,6 +325,10 @@ impl Default for VaultSettings {
             lock_on_minimize_to_tray: false,
             screen_shield_enabled: true,
             global_hotkey: "Ctrl+Alt+Space".to_string(),
+            auto_type_hotkey: default_auto_type_hotkey(),
+            auto_type_delay_ms: default_auto_type_delay_ms(),
+            windows_hello_enabled: false,
+            windows_hello_require_master_on_launch: true,
         }
     }
 }
@@ -244,18 +373,28 @@ impl VaultPayload {
     }
 
     /// Purges items and media items that have been in Trash for more than 30 days.
-    /// Returns `(total_purged_count, purged_media_ids)` so encrypted media blobs can be removed.
-    pub fn purge_expired_trash(&mut self) -> (usize, Vec<String>) {
+    /// Returns `(total_purged_count, purged_media_ids, purged_attachment_ids)` so encrypted
+    /// sidecar files can be removed from disk.
+    pub fn purge_expired_trash(&mut self) -> (usize, Vec<String>, Vec<String>) {
         let cutoff = Utc::now() - Duration::days(TRASH_RETENTION_DAYS);
-        let before_items = self.items.len();
-        self.items.retain(|item| match &item.deleted_at {
-            None => true,
-            Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
-                Ok(dt) => dt.with_timezone(&Utc) > cutoff,
-                Err(_) => true,
-            },
+        let mut purged_items = 0usize;
+        let mut purged_attachment_ids = Vec::new();
+        self.items.retain(|item| {
+            let keep = match &item.deleted_at {
+                None => true,
+                Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
+                    Ok(dt) => dt.with_timezone(&Utc) > cutoff,
+                    Err(_) => true,
+                },
+            };
+            if !keep {
+                purged_items += 1;
+                for att in &item.attachments {
+                    purged_attachment_ids.push(att.id.clone());
+                }
+            }
+            keep
         });
-        let purged_items = before_items.saturating_sub(self.items.len());
 
         let mut purged_media_ids = Vec::new();
         self.media_items.retain(|m| {
@@ -273,7 +412,7 @@ impl VaultPayload {
         });
 
         let total = purged_items + purged_media_ids.len();
-        (total, purged_media_ids)
+        (total, purged_media_ids, purged_attachment_ids)
     }
 }
 
@@ -520,7 +659,11 @@ mod tests {
                 }],
                 password_history: vec![],
                 password_updated_at: now.clone(),
+                auto_type_sequence: None,
+                auto_type_window_patterns: vec![],
             }),
+            reprompt: false,
+            attachments: vec![],
             created_at: now.clone(),
             updated_at: now,
             deleted_at: None,
@@ -728,5 +871,54 @@ mod tests {
         assert_eq!(backup_count, MAX_BACKUPS);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_backward_compatibility_with_v1_payload_json() {
+        let legacy_json = r#"{
+            "items": [{
+                "id": "legacy-1",
+                "title": "Old GitHub",
+                "favorite": true,
+                "folder_id": "folder-dev",
+                "tags": ["work"],
+                "data": {
+                    "type": "login",
+                    "username": "alice",
+                    "password": "LegacyPassword!123",
+                    "urls": ["https://github.com"],
+                    "totp_secret": null,
+                    "notes": "old note",
+                    "custom_fields": [],
+                    "password_history": [],
+                    "password_updated_at": "2026-01-01T00:00:00Z"
+                },
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "deleted_at": null
+            }],
+            "folders": [{"id": "folder-dev", "name": "Development"}],
+            "recovery_codes": [],
+            "settings": {
+                "idle_timeout_secs": 180,
+                "clipboard_clear_secs": 20,
+                "lock_on_minimize_to_tray": false,
+                "screen_shield_enabled": true,
+                "global_hotkey": "Ctrl+Alt+Space"
+            },
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+        }"#;
+
+        let payload: VaultPayload =
+            serde_json::from_str(legacy_json).expect("legacy v1 vault JSON must deserialize");
+        assert_eq!(payload.items.len(), 1);
+        assert!(!payload.items[0].reprompt);
+        assert!(payload.items[0].attachments.is_empty());
+        assert!(payload.media_items.is_empty());
+        assert_eq!(payload.settings.auto_type_hotkey, "Ctrl+Alt+A");
+        assert_eq!(payload.settings.auto_type_delay_ms, 20);
+        assert!(!payload.settings.windows_hello_enabled);
+        assert!(payload.settings.windows_hello_require_master_on_launch);
     }
 }

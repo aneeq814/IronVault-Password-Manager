@@ -1,7 +1,16 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
+  AuthenticatorEntryDto,
+  AutoTypeCandidateDto,
+  BackupCreateSummary,
+  BackupRestoreSummary,
+  CapturedWindow,
+  ChromeCsvCommitResult,
+  ChromeCsvPreview,
+  DuplicateMode,
   Folder,
   GeneratedSecret,
+  HelloStatusDto,
   MediaImportSummary,
   MediaItem,
   PassphraseGenOptions,
@@ -184,4 +193,77 @@ export const api = {
   emptyMediaTrash: () => invoke<number>("empty_media_trash"),
   exportMediaItem: (id: string, destPath: string) =>
     invoke<void>("export_media_item", { id, destPath }),
+
+  // --- Feature 1: Windows Hello Unlock ---
+  getWindowsHelloStatus: () => invoke<HelloStatusDto>("get_windows_hello_status"),
+  enableWindowsHello: (
+    masterPassword: string,
+    totpCode: string | null,
+    requireMasterOnLaunch: boolean,
+  ) =>
+    invoke<HelloStatusDto>("enable_windows_hello", {
+      masterPassword,
+      totpCode,
+      requireMasterOnLaunch,
+    }),
+  disableWindowsHello: () => invoke<HelloStatusDto>("disable_windows_hello"),
+  unlockWithWindowsHello: () =>
+    invoke<UnlockStepResult>("unlock_with_windows_hello"),
+
+  // --- Feature 2: Per-Item Re-prompt & Encrypted Attachments ---
+  verifyItemReprompt: (itemId: string, masterPassword: string) =>
+    invoke<number>("verify_item_reprompt", { itemId, masterPassword }),
+  getItemUnredacted: (id: string) => invoke<VaultItem>("get_item_unredacted", { id }),
+  copyItemField: (itemId: string, field: "username" | "password" | "totp") =>
+    invoke<[string, number]>("copy_item_field", { itemId, field }),
+  addItemAttachment: (itemId: string, filePath: string) =>
+    invoke<VaultItem>("add_item_attachment", { itemId, filePath }),
+  exportItemAttachment: (itemId: string, attachmentId: string, destPath: string) =>
+    invoke<void>("export_item_attachment", { itemId, attachmentId, destPath }),
+  deleteItemAttachment: (itemId: string, attachmentId: string) =>
+    invoke<VaultItem>("delete_item_attachment", { itemId, attachmentId }),
+
+  // --- Feature 3: Live TOTP Authenticator Dashboard ---
+  getAuthenticatorEntries: () =>
+    invoke<AuthenticatorEntryDto[]>("get_authenticator_entries"),
+
+  // --- Feature 4: Global Auto-Type ---
+  getAutotypeCandidates: (windowTitle?: string | null) =>
+    invoke<[CapturedWindow | null, AutoTypeCandidateDto[]]>("get_autotype_candidates", {
+      windowTitle: windowTitle ?? null,
+    }),
+  clearPendingAutotype: () => invoke<void>("clear_pending_autotype"),
+  executeAutoType: (itemId: string, targetHwnd?: number | null) =>
+    invoke<void>("execute_auto_type", { itemId, targetHwnd: targetHwnd ?? null }),
+
+  // --- Feature 5: Full .ivbackup Bundle & Chrome/Edge CSV Importer ---
+  createFullBackup: (
+    masterPassword: string,
+    totpCode: string | null,
+    backupPassphrase: string | null,
+    destPath: string,
+  ) =>
+    invoke<BackupCreateSummary>("create_full_backup", {
+      masterPassword,
+      totpCode,
+      backupPassphrase,
+      destPath,
+    }),
+  restoreFullBackup: (backupPath: string, backupPassphrase: string) =>
+    invoke<BackupRestoreSummary>("restore_full_backup", {
+      backupPath,
+      backupPassphrase,
+    }),
+  previewChromeEdgeCsv: (filePath: string) =>
+    invoke<ChromeCsvPreview>("preview_chrome_edge_csv", { filePath }),
+  commitChromeEdgeCsv: (
+    filePath: string,
+    duplicateMode: DuplicateMode,
+    targetFolderName: string | null,
+  ) =>
+    invoke<ChromeCsvCommitResult>("commit_chrome_edge_csv", {
+      filePath,
+      duplicateMode,
+      targetFolderName,
+    }),
 };

@@ -17,13 +17,20 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Personal vault / keyfile / encrypted media data (never commit)
+# Personal vault / keyfile / encrypted media / attachment / backup data (never commit)
 *.ironvault
 *.vault
+*.bak
 *.keyfile
 *.key
 *.ivblob
 *.ivthumb
+*.ivatt
+*.ivbackup
+hello.bin
+media/
+attachments/
+pre-restore-backup/
 
 # Editor & OS files
 .vscode/*

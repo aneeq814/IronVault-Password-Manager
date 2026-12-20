@@ -5,21 +5,29 @@ import {
   Copy,
   CreditCard,
   Dice5,
+  Download,
   Edit3,
   Eye,
   EyeOff,
   FileText,
+  Keyboard,
   KeyRound,
+  Lock,
+  Paperclip,
   Plus,
   RotateCcw,
   Save,
   Shield,
   Star,
   Trash2,
+  Unlock,
+  Upload,
+  UserSquare2,
   X,
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  AttachmentMeta,
   CustomField,
   CustomFieldType,
   Folder,
@@ -27,6 +35,12 @@ import type {
 } from "../types";
 import { ColorizedSecret } from "./ColorizedSecret";
 import { TotpRing } from "./TotpRing";
+
+function formatAttachmentBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 interface ItemInspectorProps {
   item: VaultItem | null;
@@ -38,6 +52,15 @@ interface ItemInspectorProps {
   onRestore: (id: string) => Promise<void>;
   onPurge: (id: string) => Promise<void>;
   onCopy: (secret: string, label: string) => Promise<void>;
+  onRefreshAll: () => Promise<void>;
+  onRequestReprompt: (
+    itemId: string,
+    title: string,
+    actionLabel: string,
+    onCleared: () => Promise<void> | void,
+  ) => void;
+  onDirectAutoType: (item: VaultItem) => Promise<void>;
+  onToast: (msg: string, tone?: "info" | "error") => void;
   onCancelNew?: () => void;
 }
 
@@ -51,22 +74,73 @@ export function ItemInspector({
   onRestore,
   onPurge,
   onCopy,
+  onRefreshAll,
+  onRequestReprompt,
+  onDirectAutoType,
+  onToast,
   onCancelNew,
 }: ItemInspectorProps) {
   const [editing, setEditing] = useState(startInEdit);
   const [draft, setDraft] = useState<VaultItem | null>(item);
+  const [unlockedItem, setUnlockedItem] = useState<VaultItem | null>(null);
+  const [grantRemainingSecs, setGrantRemainingSecs] = useState<number>(0);
   const [tagsText, setTagsText] = useState("");
+  const [patternsText, setPatternsText] = useState("");
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [showHistory, setShowHistory] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [attBusy, setAttBusy] = useState(false);
 
   useEffect(() => {
+    setUnlockedItem(null);
+    setGrantRemainingSecs(0);
     setDraft(item ? structuredClone(item) : null);
     setTagsText(item ? item.tags.join(", ") : "");
+    setPatternsText(
+      item && item.data.type === "login"
+        ? (item.data.auto_type_window_patterns ?? []).join(", ")
+        : "",
+    );
     setEditing(startInEdit);
     setRevealed({});
     setShowHistory(false);
   }, [item?.id, startInEdit]);
+
+  // Keep draft synced when unlockedItem loads or attachments change on non-reprompt items
+  useEffect(() => {
+    if (!item || editing) return;
+    if (unlockedItem && unlockedItem.id === item.id) {
+      setDraft(structuredClone(unlockedItem));
+      setTagsText(unlockedItem.tags.join(", "));
+      if (unlockedItem.data.type === "login") {
+        setPatternsText((unlockedItem.data.auto_type_window_patterns ?? []).join(", "));
+      }
+    } else if (!item.reprompt) {
+      setDraft(structuredClone(item));
+      setTagsText(item.tags.join(", "));
+      if (item.data.type === "login") {
+        setPatternsText((item.data.auto_type_window_patterns ?? []).join(", "));
+      }
+    }
+  }, [item, unlockedItem, editing]);
+
+  // Countdown timer for active 15s reprompt clearance
+  useEffect(() => {
+    if (grantRemainingSecs <= 0) return;
+    const t = window.setInterval(() => {
+      setGrantRemainingSecs((prev) => {
+        if (prev <= 1) {
+          if (!editing) {
+            setUnlockedItem(null);
+            setRevealed({});
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [grantRemainingSecs, editing]);
 
   if (!item || !draft) {
     return (
@@ -74,12 +148,37 @@ export function ItemInspector({
         <Shield className="h-12 w-12 text-zinc-800 mb-3" />
         <p className="text-sm font-medium text-zinc-400">Select an item to inspect</p>
         <p className="text-xs text-zinc-600 mt-1">
-          Press <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-300">Ctrl+K</kbd> to search or{" "}
-          <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-300">Ctrl+L</kbd> to lock instantly.
+          Press <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-300">Ctrl+K</kbd> to search,{" "}
+          <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-300">Ctrl+Alt+A</kbd> for Auto-Type, or{" "}
+          <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-300">Ctrl+L</kbd> to lock.
         </p>
       </div>
     );
   }
+
+  const isLockedByReprompt =
+    !!item.id && item.reprompt && !unlockedItem && !editing;
+
+  const ensureRepromptThen = (
+    actionLabel: string,
+    fn: (freshItem: VaultItem) => Promise<void> | void,
+  ) => {
+    if (!item.reprompt || !item.id) {
+      void fn(draft);
+      return;
+    }
+    if (unlockedItem && grantRemainingSecs > 0) {
+      void fn(unlockedItem);
+      return;
+    }
+    onRequestReprompt(item.id, item.title, actionLabel, async () => {
+      const full = await api.getItemUnredacted(item.id);
+      setUnlockedItem(full);
+      setDraft(structuredClone(full));
+      setGrantRemainingSecs(15);
+      await fn(full);
+    });
+  };
 
   const toggleReveal = (key: string) =>
     setRevealed((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -96,11 +195,96 @@ export function ItemInspector({
         .split(",")
         .map((t) => t.trim())
         .filter(Boolean);
-      await onSave({ ...draft, tags: cleanedTags });
+      let nextDraft: VaultItem = { ...draft, tags: cleanedTags };
+      if (nextDraft.data.type === "login") {
+        const cleanedPatterns = patternsText
+          .split(",")
+          .map((p) => p.trim())
+          .filter(Boolean);
+        nextDraft = {
+          ...nextDraft,
+          data: {
+            ...nextDraft.data,
+            auto_type_window_patterns: cleanedPatterns,
+          },
+        };
+      }
+      await onSave(nextDraft);
       setEditing(false);
+      setUnlockedItem(null);
+      setGrantRemainingSecs(0);
+    } catch (e) {
+      const msg = String(e);
+      if (msg.toLowerCase().includes("re-verification")) {
+        onRequestReprompt(item.id, item.title, "save edits", async () => {
+          setGrantRemainingSecs(15);
+          await handleSave();
+        });
+      } else {
+        onToast(msg, "error");
+      }
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleUploadAttachment = () => {
+    if (!item.id) return;
+    ensureRepromptThen("attach an encrypted file", async () => {
+      const picked = await api.pickOpenFile("Attach Encrypted Document (max 50 MB)");
+      if (!picked) return;
+      setAttBusy(true);
+      try {
+        const updated = await api.addItemAttachment(item.id, picked);
+        setUnlockedItem(item.reprompt ? updated : null);
+        setDraft(structuredClone(updated));
+        await onRefreshAll();
+        onToast("Attachment encrypted with AES-256-GCM and saved");
+      } catch (err) {
+        onToast(String(err), "error");
+      } finally {
+        setAttBusy(false);
+      }
+    });
+  };
+
+  const handleExportAttachment = (att: AttachmentMeta) => {
+    ensureRepromptThen(`export "${att.filename}"`, async () => {
+      const ext = att.filename.includes(".") ? att.filename.split(".").pop() ?? "" : "";
+      const dest = await api.pickSaveFile(
+        "Export Decrypted Attachment",
+        att.filename,
+        ext ? `${ext.toUpperCase()} File` : undefined,
+        ext ? [ext] : undefined,
+      );
+      if (!dest) return;
+      setAttBusy(true);
+      try {
+        await api.exportItemAttachment(item.id, att.id, dest);
+        onToast(`Exported "${att.filename}"`);
+      } catch (err) {
+        onToast(String(err), "error");
+      } finally {
+        setAttBusy(false);
+      }
+    });
+  };
+
+  const handleDeleteAttachment = (att: AttachmentMeta) => {
+    ensureRepromptThen(`delete attachment "${att.filename}"`, async () => {
+      setAttBusy(true);
+      try {
+        const updated = await api.deleteItemAttachment(item.id, att.id);
+        setUnlockedItem(item.reprompt ? updated : null);
+        setDraft(structuredClone(updated));
+        await onRefreshAll();
+        onToast(`Removed attachment "${att.filename}" and wiped .ivatt blob`);
+      } catch (err) {
+        onToast(String(err), "error");
+      } finally {
+        setAttBusy(false);
+      }
+    });
   };
 
   const handleQuickGenerate = async () => {
@@ -146,6 +330,12 @@ export function ItemInspector({
             <Shield className="h-3 w-3" /> Key / Seed
           </span>
         );
+      case "identity":
+        return (
+          <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/10 border border-sky-500/25 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+            <UserSquare2 className="h-3 w-3" /> Identity
+          </span>
+        );
     }
   };
 
@@ -154,8 +344,14 @@ export function ItemInspector({
       {/* Header Bar */}
       <div className="flex items-center justify-between gap-3 border-b border-zinc-800/90 px-6 py-4">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {renderTypeBadge()}
+            {draft.reprompt && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 border border-amber-500/35 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                <Lock className="h-3 w-3" />
+                Re-prompt{grantRemainingSecs > 0 ? ` (${grantRemainingSecs}s)` : ""}
+              </span>
+            )}
             {!editing && (
               <span className="text-xs text-zinc-500">{folderName}</span>
             )}
@@ -170,7 +366,7 @@ export function ItemInspector({
               type="text"
               value={draft.title}
               onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-              placeholder="Item Title (e.g. GitHub, Chase Visa, SSH Key)…"
+              placeholder="Item Title (e.g. GitHub, Chase Visa, Passport Identity)…"
               autoFocus
               className="mt-2 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-base font-semibold text-zinc-100 focus:border-cyan-500 focus:outline-none"
             />
@@ -193,7 +389,11 @@ export function ItemInspector({
               </button>
               <button
                 type="button"
-                onClick={() => void onPurge(item.id)}
+                onClick={() =>
+                  ensureRepromptThen("permanently purge this item", async () => {
+                    await onPurge(item.id);
+                  })
+                }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-red-800 bg-red-950/60 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/60 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" /> Purge Forever
@@ -207,8 +407,8 @@ export function ItemInspector({
                   if (!item.id && onCancelNew) {
                     onCancelNew();
                   } else {
-                    setDraft(structuredClone(item));
-                    setTagsText(item.tags.join(", "));
+                    setDraft(structuredClone(unlockedItem ?? item));
+                    setTagsText((unlockedItem ?? item).tags.join(", "));
                     setEditing(false);
                   }
                 }}
@@ -227,6 +427,20 @@ export function ItemInspector({
             </>
           ) : (
             <>
+              {item.data.type === "login" && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    ensureRepromptThen("Auto-Type this login", async (fresh) => {
+                      await onDirectAutoType(fresh);
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
+                  title="Auto-Type into previous external window (Ctrl+Shift+A)"
+                >
+                  <Keyboard className="h-3.5 w-3.5" /> Auto-Type
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void onToggleFavorite(item.id)}
@@ -241,14 +455,27 @@ export function ItemInspector({
               </button>
               <button
                 type="button"
-                onClick={() => setEditing(true)}
+                onClick={() =>
+                  ensureRepromptThen("edit this item", (fresh) => {
+                    setDraft(structuredClone(fresh));
+                    setTagsText(fresh.tags.join(", "));
+                    if (fresh.data.type === "login") {
+                      setPatternsText((fresh.data.auto_type_window_patterns ?? []).join(", "));
+                    }
+                    setEditing(true);
+                  })
+                }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
               >
                 <Edit3 className="h-3.5 w-3.5" /> Edit
               </button>
               <button
                 type="button"
-                onClick={() => void onSoftDelete(item.id)}
+                onClick={() =>
+                  ensureRepromptThen("move this item to Trash", async () => {
+                    await onSoftDelete(item.id);
+                  })
+                }
                 className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 hover:border-red-900/70 hover:text-red-400 cursor-pointer"
                 title="Move to Trash"
               >
@@ -262,43 +489,87 @@ export function ItemInspector({
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
         {editing && (
-          <div className="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5">
-            <div>
-              <label className="block text-[11px] font-medium text-zinc-400 mb-1">
-                Folder
-              </label>
-              <select
-                value={draft.folder_id ?? ""}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    folder_id: e.target.value || null,
-                  })
-                }
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
-              >
-                <option value="">No Folder</option>
-                {folders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
+          <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                  Folder
+                </label>
+                <select
+                  value={draft.folder_id ?? ""}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      folder_id: e.target.value || null,
+                    })
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+                >
+                  <option value="">No Folder</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                  Tags (comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={tagsText}
+                  onChange={(e) => setTagsText(e.target.value)}
+                  placeholder="work, finance, critical"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-[11px] font-medium text-zinc-400 mb-1">
-                Tags (comma-separated)
-              </label>
+
+            <label className="flex items-center gap-2.5 pt-2 border-t border-zinc-800/80 text-xs text-zinc-300 cursor-pointer select-none">
               <input
-                type="text"
-                value={tagsText}
-                onChange={(e) => setTagsText(e.target.value)}
-                placeholder="work, finance, critical"
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+                type="checkbox"
+                checked={draft.reprompt}
+                onChange={(e) => setDraft({ ...draft, reprompt: e.target.checked })}
+                className="h-3.5 w-3.5 accent-amber-500 cursor-pointer"
               />
-            </div>
+              <Lock className="h-3.5 w-3.5 text-amber-400" />
+              <span>
+                Require Master Password to access this item{" "}
+                <span className="text-zinc-500">(enforced strictly in Rust)</span>
+              </span>
+            </label>
           </div>
         )}
+
+        {/* Per-Item Master Password Re-prompt Lock Screen */}
+        {isLockedByReprompt ? (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-amber-500/35 bg-amber-500/5 px-6 py-12 text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-500/40 bg-amber-500/10 mb-4">
+              <Lock className="h-7 w-7 text-amber-400" />
+            </div>
+            <h3 className="text-base font-semibold text-zinc-100">
+              Protected by Master Password Re-prompt
+            </h3>
+            <p className="mt-1.5 max-w-md text-xs text-zinc-400 leading-relaxed">
+              Secret fields, attachments, Auto-Type, and live 2FA codes for{" "}
+              <span className="text-zinc-200 font-medium">{item.title}</span> stay redacted in
+              Rust until you re-verify your Master Password.
+            </p>
+            <button
+              type="button"
+              onClick={() =>
+                ensureRepromptThen("view and access this item", () => {})
+              }
+              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 cursor-pointer"
+            >
+              <Unlock className="h-3.5 w-3.5" />
+              Verify Master Password to Unlock Item
+            </button>
+          </div>
+        ) : (
+          <>
 
         {/* LOGIN */}
         {draft.data.type === "login" && (
@@ -667,6 +938,49 @@ export function ItemInspector({
                 <span className="text-xs text-zinc-600">—</span>
               )}
             </div>
+
+            {/* Auto-Type Configuration (Login Edit) */}
+            {editing && (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-cyan-300">
+                  <Keyboard className="h-3.5 w-3.5" />
+                  Auto-Type Sequence & Window Title Patterns (Optional)
+                </div>
+                <div>
+                  <label className="block text-[10px] text-zinc-400 mb-1">
+                    Sequence (default: {"{USERNAME}{TAB}{PASSWORD}{ENTER}"} — supports {"{TOTP}"}, {"{SPACE}"}, {"{DELAY 200}"})
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.data.auto_type_sequence ?? ""}
+                    onChange={(e) =>
+                      draft.data.type === "login" &&
+                      setDraft({
+                        ...draft,
+                        data: {
+                          ...draft.data,
+                          auto_type_sequence: e.target.value.trim() ? e.target.value : null,
+                        },
+                      })
+                    }
+                    placeholder="{USERNAME}{TAB}{PASSWORD}{ENTER}"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-zinc-400 mb-1">
+                    Custom Window Title Match Patterns (comma-separated, supports * wildcard)
+                  </label>
+                  <input
+                    type="text"
+                    value={patternsText}
+                    onChange={(e) => setPatternsText(e.target.value)}
+                    placeholder="*Sign in to GitHub*, *AWS Console*"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Notes */}
             <NotesField
@@ -1065,6 +1379,293 @@ export function ItemInspector({
           </div>
         )}
 
+        {/* IDENTITY */}
+        {draft.data.type === "identity" && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <IdentityTextField
+                label="Prefix / Title"
+                editing={editing}
+                value={draft.data.prefix}
+                placeholder="Mr. / Ms. / Dr."
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.prefix, "Prefix")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, prefix: v } })
+                }
+              />
+              <div className="col-span-2">
+                <IdentityTextField
+                  label="Full Name"
+                  editing={editing}
+                  value={draft.data.full_name}
+                  placeholder="Full legal name"
+                  onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.full_name, "Full Name")}
+                  onChange={(v) =>
+                    draft.data.type === "identity" &&
+                    setDraft({ ...draft, data: { ...draft.data, full_name: v } })
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <IdentityTextField
+                label="Email"
+                editing={editing}
+                value={draft.data.email}
+                placeholder="name@domain.com"
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.email, "Email")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, email: v } })
+                }
+              />
+              <IdentityTextField
+                label="Phone"
+                editing={editing}
+                value={draft.data.phone}
+                placeholder="+1 555 0100"
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.phone, "Phone")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, phone: v } })
+                }
+              />
+              <IdentityTextField
+                label="Username"
+                editing={editing}
+                value={draft.data.username}
+                placeholder="Preferred username"
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.username, "Username")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, username: v } })
+                }
+              />
+              <IdentityTextField
+                label="Company"
+                editing={editing}
+                value={draft.data.company}
+                placeholder="Organization / Company"
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.company, "Company")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, company: v } })
+                }
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <IdentityTextField
+                label="Street Address 1"
+                editing={editing}
+                value={draft.data.address1}
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.address1, "Address 1")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, address1: v } })
+                }
+              />
+              <IdentityTextField
+                label="Street Address 2"
+                editing={editing}
+                value={draft.data.address2}
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.address2, "Address 2")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, address2: v } })
+                }
+              />
+              <IdentityTextField
+                label="City"
+                editing={editing}
+                value={draft.data.city}
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.city, "City")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, city: v } })
+                }
+              />
+              <IdentityTextField
+                label="State / Province"
+                editing={editing}
+                value={draft.data.state}
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.state, "State")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, state: v } })
+                }
+              />
+              <IdentityTextField
+                label="Postal Code"
+                editing={editing}
+                value={draft.data.postal_code}
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.postal_code, "Postal Code")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, postal_code: v } })
+                }
+              />
+              <IdentityTextField
+                label="Country"
+                editing={editing}
+                value={draft.data.country}
+                onCopy={() => draft.data.type === "identity" && void onCopy(draft.data.country, "Country")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, country: v } })
+                }
+              />
+            </div>
+
+            {/* Masked Government IDs */}
+            <div className="grid grid-cols-2 gap-3">
+              <SecretInlineField
+                label="National ID / CNIC"
+                editing={editing}
+                value={draft.data.national_id}
+                revealed={!!revealed.id_nat}
+                onToggleReveal={() => toggleReveal("id_nat")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, national_id: v } })
+                }
+                onCopy={() =>
+                  draft.data.type === "identity" &&
+                  void onCopy(draft.data.national_id, "National ID / CNIC")
+                }
+              />
+              <SecretInlineField
+                label="Passport Number"
+                editing={editing}
+                value={draft.data.passport_number}
+                revealed={!!revealed.id_pass}
+                onToggleReveal={() => toggleReveal("id_pass")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, passport_number: v } })
+                }
+                onCopy={() =>
+                  draft.data.type === "identity" &&
+                  void onCopy(draft.data.passport_number, "Passport Number")
+                }
+              />
+              <SecretInlineField
+                label="Driver's License"
+                editing={editing}
+                value={draft.data.drivers_license}
+                revealed={!!revealed.id_dl}
+                onToggleReveal={() => toggleReveal("id_dl")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, drivers_license: v } })
+                }
+                onCopy={() =>
+                  draft.data.type === "identity" &&
+                  void onCopy(draft.data.drivers_license, "Driver's License")
+                }
+              />
+              <SecretInlineField
+                label="Tax ID / SSN"
+                editing={editing}
+                value={draft.data.tax_id}
+                revealed={!!revealed.id_tax}
+                onToggleReveal={() => toggleReveal("id_tax")}
+                onChange={(v) =>
+                  draft.data.type === "identity" &&
+                  setDraft({ ...draft, data: { ...draft.data, tax_id: v } })
+                }
+                onCopy={() =>
+                  draft.data.type === "identity" &&
+                  void onCopy(draft.data.tax_id, "Tax ID / SSN")
+                }
+              />
+            </div>
+
+            <NotesField
+              editing={editing}
+              value={draft.data.notes}
+              onChange={(val) =>
+                draft.data.type === "identity" &&
+                setDraft({ ...draft, data: { ...draft.data, notes: val } })
+              }
+            />
+          </div>
+        )}
+
+        {/* Encrypted Document Attachments (Available on any saved item) */}
+        {!!item.id && !isTrashed && (
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+                <Paperclip className="h-3.5 w-3.5 text-cyan-400" />
+                Encrypted Attachments ({draft.attachments.length})
+                <span className="text-[10px] font-normal text-zinc-500">
+                  AES-256-GCM • max 50 MB
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={attBusy}
+                onClick={handleUploadAttachment}
+                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50 cursor-pointer"
+              >
+                <Upload className="h-3 w-3" />
+                {attBusy ? "Working…" : "Attach File…"}
+              </button>
+            </div>
+
+            {draft.attachments.length === 0 ? (
+              <p className="text-xs text-zinc-500">
+                No files attached. Attach PDFs, ID scans, `.pem`/`.p12` certificates, or recovery documents.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {draft.attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-zinc-200">
+                        {att.filename}
+                      </div>
+                      <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-500">
+                        <span>{formatAttachmentBytes(att.size_bytes)}</span>
+                        <span>• {att.mime_type}</span>
+                        <span>• sha256:{att.sha256.slice(0, 10)}…</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={attBusy}
+                        onClick={() => handleExportAttachment(att)}
+                        className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 hover:border-cyan-500/50 cursor-pointer"
+                        title="Decrypt & Save Copy"
+                      >
+                        <Download className="h-3 w-3" /> Save
+                      </button>
+                      <button
+                        type="button"
+                        disabled={attBusy}
+                        onClick={() => handleDeleteAttachment(att)}
+                        className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 hover:border-red-900/70 hover:text-red-400 cursor-pointer"
+                        title="Delete Attachment"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+          </>
+        )}
+
         {/* Tags & Metadata */}
         {!editing && (
           <div className="border-t border-zinc-800/80 pt-4 text-[11px] text-zinc-500 space-y-2">
@@ -1176,6 +1777,40 @@ function SecretInlineField({
         <span className="text-xs text-zinc-600">—</span>
       )}
     </div>
+  );
+}
+
+function IdentityTextField({
+  label,
+  editing,
+  value,
+  placeholder,
+  onChange,
+  onCopy,
+}: {
+  label: string;
+  editing: boolean;
+  value: string;
+  placeholder?: string;
+  onChange: (v: string) => void;
+  onCopy: () => void;
+}) {
+  return (
+    <FieldCard label={label} editing={editing} value={value} onCopy={value ? onCopy : undefined}>
+      {editing ? (
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
+        />
+      ) : (
+        <span className="text-xs text-zinc-200 selectable">
+          {value || <span className="text-zinc-600">—</span>}
+        </span>
+      )}
+    </FieldCard>
   );
 }
 

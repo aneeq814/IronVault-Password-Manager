@@ -8,6 +8,7 @@ use std::path::Path;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::autotype::extract_url_host;
 use crate::crypto::{derive_master_key, encrypt_aead, KdfParams};
 use crate::vault::{
     CardData, CustomField, CustomFieldType, Folder, ItemData, LoginData, SecureNoteData, VaultItem,
@@ -161,6 +162,8 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
                     custom_fields,
                     password_history: vec![],
                     password_updated_at: now.clone(),
+                    auto_type_sequence: None,
+                    auto_type_window_patterns: vec![],
                 })
             }
             3 => {
@@ -193,6 +196,8 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
             folder_id,
             tags: vec!["imported".to_string()],
             data,
+            reprompt: false,
+            attachments: vec![],
             created_at: now.clone(),
             updated_at: now.clone(),
             deleted_at: None,
@@ -288,6 +293,8 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
                 custom_fields: vec![],
                 password_history: vec![],
                 password_updated_at: now.clone(),
+                auto_type_sequence: None,
+                auto_type_window_patterns: vec![],
             })
         };
 
@@ -298,6 +305,8 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
             folder_id,
             tags: vec!["imported".to_string()],
             data,
+            reprompt: false,
+            attachments: vec![],
             created_at: now.clone(),
             updated_at: now.clone(),
             deleted_at: None,
@@ -388,7 +397,11 @@ pub fn parse_keepass_csv(raw: &str) -> Result<ImportResult, ImportExportError> {
                 custom_fields: vec![],
                 password_history: vec![],
                 password_updated_at: now.clone(),
+                auto_type_sequence: None,
+                auto_type_window_patterns: vec![],
             }),
+            reprompt: false,
+            attachments: vec![],
             created_at: now.clone(),
             updated_at: now.clone(),
             deleted_at: None,
@@ -396,6 +409,327 @@ pub fn parse_keepass_csv(raw: &str) -> Result<ImportResult, ImportExportError> {
     }
 
     Ok(ImportResult { folders, items })
+}
+
+// --- Google Chrome & Microsoft Edge CSV Importer (RFC 4180 + Duplicate Preview) ---
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateMode {
+    Skip,
+    KeepBoth,
+    Overwrite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChromeCsvSkippedRow {
+    pub line_number: usize,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChromeCsvDuplicateInfo {
+    pub line_number: usize,
+    pub title: String,
+    pub host: String,
+    pub username: String,
+    pub existing_item_id: String,
+    pub existing_title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChromeCsvPreview {
+    pub total_rows: usize,
+    pub valid_rows: usize,
+    pub new_rows: usize,
+    pub duplicates: Vec<ChromeCsvDuplicateInfo>,
+    pub skipped: Vec<ChromeCsvSkippedRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChromeCsvCommitResult {
+    pub imported_new: usize,
+    pub overwritten: usize,
+    pub skipped_duplicates: usize,
+    pub skipped_malformed: usize,
+}
+
+struct ParsedChromeRow {
+    line_number: usize,
+    title: String,
+    url: String,
+    host: String,
+    username: String,
+    password: Zeroizing<String>,
+    note: String,
+}
+
+fn normalized_login_key(url: &str, username: &str) -> Option<(String, String)> {
+    let host = extract_url_host(url)?;
+    let user = username.trim().to_ascii_lowercase();
+    if user.is_empty() {
+        return None;
+    }
+    Some((host, user))
+}
+
+fn parse_chrome_edge_rows(
+    raw: &str,
+) -> Result<(Vec<ParsedChromeRow>, Vec<ChromeCsvSkippedRow>), ImportExportError> {
+    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut rdr = csv::ReaderBuilder::new()
+        .flexible(true)
+        .from_reader(cleaned.as_bytes());
+    let headers = rdr
+        .headers()
+        .map_err(|e| ImportExportError::ParseFailed(format!("Invalid CSV header: {}", e)))?
+        .clone();
+
+    let idx = |names: &[&str]| {
+        headers.iter().position(|h| {
+            let h = h.trim();
+            names.iter().any(|n| h.eq_ignore_ascii_case(n))
+        })
+    };
+
+    let i_name = idx(&["name", "title"]);
+    let i_url = idx(&["url", "origin_url", "website"]);
+    let i_user = idx(&["username", "login"]);
+    let i_pass = idx(&["password"]);
+    let i_note = idx(&["note", "notes"]);
+
+    if i_url.is_none() && i_user.is_none() && i_pass.is_none() {
+        return Err(ImportExportError::ParseFailed(
+            "Unrecognized Chrome/Edge CSV columns (expected name,url,username,password,note)".into(),
+        ));
+    }
+
+    let mut rows = Vec::new();
+    let mut skipped = Vec::new();
+
+    for (record_idx, rec_res) in rdr.records().enumerate() {
+        let line_number = record_idx + 2;
+        let rec = match rec_res {
+            Ok(r) => r,
+            Err(_) => {
+                skipped.push(ChromeCsvSkippedRow {
+                    line_number,
+                    reason: "Malformed CSV row syntax".to_string(),
+                });
+                continue;
+            }
+        };
+
+        let get = |pos: Option<usize>| -> String {
+            pos.and_then(|i| rec.get(i))
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+
+        let name = get(i_name);
+        let url = get(i_url);
+        let username = get(i_user);
+        let password = Zeroizing::new(i_pass.and_then(|i| rec.get(i)).unwrap_or("").to_string());
+        let note = get(i_note);
+
+        if name.is_empty() && url.is_empty() && username.is_empty() && password.is_empty() {
+            skipped.push(ChromeCsvSkippedRow {
+                line_number,
+                reason: "Empty row".to_string(),
+            });
+            continue;
+        }
+        if password.is_empty() && username.is_empty() {
+            skipped.push(ChromeCsvSkippedRow {
+                line_number,
+                reason: "Missing both username and password".to_string(),
+            });
+            continue;
+        }
+
+        let host = extract_url_host(&url).unwrap_or_default();
+        let title = if !name.is_empty() {
+            name
+        } else if !host.is_empty() {
+            host.clone()
+        } else {
+            "Imported Chrome/Edge Login".to_string()
+        };
+
+        rows.push(ParsedChromeRow {
+            line_number,
+            title,
+            url,
+            host,
+            username,
+            password,
+            note,
+        });
+    }
+
+    Ok((rows, skipped))
+}
+
+fn build_existing_login_index(
+    existing_items: &[VaultItem],
+) -> HashMap<(String, String), (String, String)> {
+    let mut map = HashMap::new();
+    for item in existing_items {
+        if item.deleted_at.is_some() {
+            continue;
+        }
+        if let ItemData::Login(ref l) = item.data {
+            for u in &l.urls {
+                if let Some(key) = normalized_login_key(u, &l.username) {
+                    map.entry(key)
+                        .or_insert_with(|| (item.id.clone(), item.title.clone()));
+                }
+            }
+        }
+    }
+    map
+}
+
+pub fn preview_chrome_edge_csv(
+    raw: &str,
+    existing_items: &[VaultItem],
+) -> Result<ChromeCsvPreview, ImportExportError> {
+    let (rows, skipped) = parse_chrome_edge_rows(raw)?;
+    let existing_index = build_existing_login_index(existing_items);
+
+    let mut duplicates = Vec::new();
+    let mut new_rows = 0usize;
+
+    for row in &rows {
+        let dup = normalized_login_key(&row.url, &row.username)
+            .and_then(|k| existing_index.get(&k));
+        if let Some((existing_id, existing_title)) = dup {
+            duplicates.push(ChromeCsvDuplicateInfo {
+                line_number: row.line_number,
+                title: row.title.clone(),
+                host: row.host.clone(),
+                username: row.username.clone(),
+                existing_item_id: existing_id.clone(),
+                existing_title: existing_title.clone(),
+            });
+        } else {
+            new_rows += 1;
+        }
+    }
+
+    Ok(ChromeCsvPreview {
+        total_rows: rows.len() + skipped.len(),
+        valid_rows: rows.len(),
+        new_rows,
+        duplicates,
+        skipped,
+    })
+}
+
+pub fn commit_chrome_edge_csv(
+    raw: &str,
+    existing_items: &mut Vec<VaultItem>,
+    folders: &mut Vec<Folder>,
+    duplicate_mode: DuplicateMode,
+    target_folder_name: Option<String>,
+) -> Result<ChromeCsvCommitResult, ImportExportError> {
+    let (rows, skipped) = parse_chrome_edge_rows(raw)?;
+    let existing_index = build_existing_login_index(existing_items);
+
+    let folder_id = target_folder_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|fname| {
+            if let Some(existing) = folders
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(&fname))
+            {
+                existing.id.clone()
+            } else {
+                let id = format!("folder-{}", uuid::Uuid::new_v4());
+                folders.push(Folder {
+                    id: id.clone(),
+                    name: fname,
+                });
+                id
+            }
+        });
+
+    let now = Utc::now().to_rfc3339();
+    let mut imported_new = 0usize;
+    let mut overwritten = 0usize;
+    let mut skipped_duplicates = 0usize;
+
+    for row in rows {
+        let dup_id = normalized_login_key(&row.url, &row.username)
+            .and_then(|k| existing_index.get(&k))
+            .map(|(id, _)| id.clone());
+
+        if let Some(existing_id) = dup_id {
+            match duplicate_mode {
+                DuplicateMode::Skip => {
+                    skipped_duplicates += 1;
+                    continue;
+                }
+                DuplicateMode::Overwrite => {
+                    if let Some(target) = existing_items.iter_mut().find(|i| i.id == existing_id) {
+                        if let ItemData::Login(ref mut l) = target.data {
+                            l.password = (*row.password).clone();
+                            l.password_updated_at = now.clone();
+                            if !row.note.is_empty() {
+                                l.notes = row.note;
+                            }
+                            if !row.url.is_empty() && !l.urls.iter().any(|u| u == &row.url) {
+                                l.urls.push(row.url);
+                            }
+                        }
+                        target.updated_at = now.clone();
+                        overwritten += 1;
+                        continue;
+                    }
+                }
+                DuplicateMode::KeepBoth => {}
+            }
+        }
+
+        existing_items.push(VaultItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: row.title,
+            favorite: false,
+            folder_id: folder_id.clone(),
+            tags: vec!["imported".to_string(), "chrome-edge".to_string()],
+            data: ItemData::Login(LoginData {
+                username: row.username,
+                password: (*row.password).clone(),
+                urls: if row.url.is_empty() {
+                    vec![]
+                } else {
+                    vec![row.url]
+                },
+                totp_secret: None,
+                notes: row.note,
+                custom_fields: vec![],
+                password_history: vec![],
+                password_updated_at: now.clone(),
+                auto_type_sequence: None,
+                auto_type_window_patterns: vec![],
+            }),
+            reprompt: false,
+            attachments: vec![],
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            deleted_at: None,
+        });
+        imported_new += 1;
+    }
+
+    Ok(ChromeCsvCommitResult {
+        imported_new,
+        overwritten,
+        skipped_duplicates,
+        skipped_malformed: skipped.len(),
+    })
 }
 
 // --- Encrypted Backup & Password-Protected JSON Export ---
@@ -525,5 +859,82 @@ mod tests {
         let res_kp = parse_keepass_csv(kp_csv).unwrap();
         assert_eq!(res_kp.items.len(), 1);
         assert_eq!(res_kp.items[0].title, "Bank");
+    }
+
+    #[test]
+    fn test_chrome_edge_csv_preview_multiline_notes_and_duplicate_modes() {
+        let now = Utc::now().to_rfc3339();
+        let mut existing = vec![VaultItem {
+            id: "existing-gh".to_string(),
+            title: "GitHub".to_string(),
+            favorite: false,
+            folder_id: None,
+            tags: vec![],
+            data: ItemData::Login(LoginData {
+                username: "aneeq@example.com".to_string(),
+                password: "OldPassword!123".to_string(),
+                urls: vec!["https://www.github.com/login".to_string()],
+                totp_secret: None,
+                notes: String::new(),
+                custom_fields: vec![],
+                password_history: vec![],
+                password_updated_at: now.clone(),
+                auto_type_sequence: None,
+                auto_type_window_patterns: vec![],
+            }),
+            reprompt: false,
+            attachments: vec![],
+            created_at: now.clone(),
+            updated_at: now,
+            deleted_at: None,
+        }];
+
+        let csv_data = concat!(
+            "name,url,username,password,note\n",
+            "GitHub,https://github.com/session,aneeq@example.com,NewPassword!999,\"line 1, with comma\nline 2 note\"\n",
+            "Reddit,https://reddit.com,devuser,RedditPass!456,\n",
+            ",,,\n"
+        );
+
+        let preview = preview_chrome_edge_csv(csv_data, &existing).unwrap();
+        assert_eq!(preview.total_rows, 3);
+        assert_eq!(preview.valid_rows, 2);
+        assert_eq!(preview.new_rows, 1);
+        assert_eq!(preview.duplicates.len(), 1);
+        assert_eq!(preview.duplicates[0].existing_item_id, "existing-gh");
+        assert_eq!(preview.skipped.len(), 1);
+
+        let mut items_skip = existing.clone();
+        let mut folders_skip = vec![];
+        let r_skip = commit_chrome_edge_csv(
+            csv_data,
+            &mut items_skip,
+            &mut folders_skip,
+            DuplicateMode::Skip,
+            Some("Imported from Chrome/Edge".to_string()),
+        )
+        .unwrap();
+        assert_eq!(r_skip.imported_new, 1);
+        assert_eq!(r_skip.skipped_duplicates, 1);
+        assert_eq!(items_skip.len(), 2);
+        assert_eq!(folders_skip.len(), 1);
+
+        let mut folders_ow = vec![];
+        let r_ow = commit_chrome_edge_csv(
+            csv_data,
+            &mut existing,
+            &mut folders_ow,
+            DuplicateMode::Overwrite,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r_ow.imported_new, 1);
+        assert_eq!(r_ow.overwritten, 1);
+        if let ItemData::Login(ref l) = existing[0].data {
+            assert_eq!(l.password, "NewPassword!999");
+            assert!(l.notes.contains("line 2 note"));
+        } else {
+            panic!("expected login");
+        }
     }
 }
