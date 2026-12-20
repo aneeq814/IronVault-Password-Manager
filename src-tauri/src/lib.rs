@@ -16,14 +16,15 @@ pub mod wordlist;
 
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::http::{header, Response, StatusCode};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 
-use crate::auth::{VaultManager, VaultState};
+use crate::attachments::decrypt_attachment_bytes;
+use crate::auth::VaultManager;
 use crate::autotype::{capture_foreground_window, CapturedWindow};
 use crate::commands::{
     apply_window_screen_shield, lock_vault_and_notify, register_global_hotkeys,
@@ -91,13 +92,55 @@ pub fn run() {
 
             let raw_path = request.uri().path().trim_start_matches('/');
             let mut parts = raw_path.splitn(3, '.');
-            let (Some(token), Some(variant_str), Some(media_id)) =
+            let (Some(token), Some(variant_str), Some(target_id)) =
                 (parts.next(), parts.next(), parts.next())
             else {
                 responder.respond(empty_media_response(StatusCode::BAD_REQUEST));
                 return;
             };
 
+            // In-app encrypted attachment preview stream: /<token>.att.<item_id>~<attachment_id>
+            if variant_str == "att" {
+                let Some((item_id, att_id)) = target_id.split_once('~') else {
+                    responder.respond(empty_media_response(StatusCode::BAD_REQUEST));
+                    return;
+                };
+                let auth = {
+                    let mgr = vault_for_media.lock().unwrap_or_else(|e| e.into_inner());
+                    mgr.authorize_attachment_preview(token, item_id, att_id)
+                };
+                let Some((att_dir, vault_key, meta)) = auth else {
+                    responder.respond(empty_media_response(StatusCode::FORBIDDEN));
+                    return;
+                };
+                let item_id_owned = item_id.to_string();
+                tauri::async_runtime::spawn_blocking(move || {
+                    match decrypt_attachment_bytes(&att_dir, &item_id_owned, &meta, &vault_key) {
+                        Ok(plain) => {
+                            let body = plain.to_vec();
+                            let resp = Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, meta.mime_type.as_str())
+                                .header(header::CONTENT_DISPOSITION, "inline")
+                                .header(header::CONTENT_LENGTH, body.len().to_string())
+                                .header(
+                                    header::CACHE_CONTROL,
+                                    "no-store, no-cache, must-revalidate, private",
+                                )
+                                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                .body(body)
+                                .unwrap_or_else(|_| Response::new(Vec::new()));
+                            responder.respond(resp);
+                        }
+                        Err(_) => {
+                            responder.respond(empty_media_response(StatusCode::NOT_FOUND));
+                        }
+                    }
+                });
+                return;
+            }
+
+            let media_id = target_id;
             let variant = match variant_str {
                 "blob" => MediaVariant::Blob,
                 "thumb" => MediaVariant::Thumb,
@@ -359,22 +402,17 @@ pub fn run() {
                         }
                     }
 
-                    // Check OS idle timeout every ~2 seconds
-                    if tick % 4 == 0 {
-                        let timeout_opt = {
+                    // Check IronVault app-level inactivity & OS idle timeout every ~1 second
+                    if tick % 2 == 0 {
+                        let should_lock = {
                             let mgr = idle_vault.lock().unwrap_or_else(|e| e.into_inner());
-                            match &mgr.state {
-                                VaultState::Unlocked(s) => {
-                                    Some(s.payload.settings.idle_timeout_secs)
-                                }
-                                VaultState::PendingTotp(_) => Some(120),
-                                VaultState::Locked => None,
-                            }
+                            mgr.should_auto_lock_for_inactivity(
+                                Instant::now(),
+                                get_system_idle_secs(),
+                            )
                         };
-                        if let Some(timeout_secs) = timeout_opt {
-                            if timeout_secs > 0 && get_system_idle_secs() >= timeout_secs {
-                                lock_vault_and_notify(&idle_handle, &idle_vault, "idle_timeout");
-                            }
+                        if should_lock {
+                            lock_vault_and_notify(&idle_handle, &idle_vault, "idle_timeout");
                         }
                     }
                 }
@@ -424,6 +462,7 @@ pub fn run() {
             commands::unlock_with_password,
             commands::verify_unlock_totp,
             commands::lock_vault,
+            commands::record_vault_activity,
             commands::begin_totp_setup,
             commands::confirm_totp_setup,
             commands::cancel_totp_setup,
@@ -450,6 +489,7 @@ pub fn run() {
             commands::minimize_to_tray,
             commands::pick_open_file,
             commands::pick_save_file,
+            commands::preview_generic_csv_import,
             commands::import_from_file,
             commands::export_vault_backup,
             commands::export_protected_json,
@@ -474,14 +514,19 @@ pub fn run() {
             commands::add_item_attachment,
             commands::export_item_attachment,
             commands::delete_item_attachment,
+            commands::preview_text_attachment,
             commands::get_authenticator_entries,
             commands::get_autotype_candidates,
             commands::clear_pending_autotype,
             commands::execute_auto_type,
             commands::create_full_backup,
             commands::restore_full_backup,
+            commands::get_access_log,
+            commands::clear_access_log,
+            commands::check_offline_hibp,
             commands::preview_chrome_edge_csv,
             commands::commit_chrome_edge_csv,
+            commands::retry_shred_csv,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IronVault");

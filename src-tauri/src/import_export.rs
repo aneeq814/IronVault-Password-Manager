@@ -1,9 +1,10 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
+use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -25,6 +26,8 @@ pub enum ImportExportError {
     WeakExportPassword,
     #[error("Encryption error")]
     EncryptionFailed,
+    #[error("Secure delete rejected: {0}")]
+    SecureDeleteRejected(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +167,8 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
                     password_updated_at: now.clone(),
                     auto_type_sequence: None,
                     auto_type_window_patterns: vec![],
+                    auto_type_rules: vec![],
+                    auto_type_obfuscate: false,
                 })
             }
             3 => {
@@ -183,6 +188,7 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
                     cvv: c.code.unwrap_or_default(),
                     pin: String::new(),
                     brand: c.brand.unwrap_or_default(),
+                    custom_fields,
                     notes,
                 })
             }
@@ -210,9 +216,10 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
 // --- Bitwarden CSV Import ---
 
 pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError> {
+    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut rdr = csv::ReaderBuilder::new()
         .flexible(true)
-        .from_reader(raw.as_bytes());
+        .from_reader(cleaned.as_bytes());
     let headers = rdr
         .headers()
         .map_err(|e| ImportExportError::ParseFailed(e.to_string()))?
@@ -233,6 +240,12 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
     let i_user = idx("login_username");
     let i_pass = idx("login_password");
     let i_totp = idx("login_totp");
+
+    if i_name.is_none() && i_uri.is_none() && i_user.is_none() && i_pass.is_none() {
+        return Err(ImportExportError::ParseFailed(
+            "Unrecognized Bitwarden CSV columns (expected name, login_uri, login_username, login_password)".into(),
+        ));
+    }
 
     let now = Utc::now().to_rfc3339();
     let mut folder_by_name: HashMap<String, String> = HashMap::new();
@@ -295,6 +308,8 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
                 password_updated_at: now.clone(),
                 auto_type_sequence: None,
                 auto_type_window_patterns: vec![],
+                auto_type_rules: vec![],
+                auto_type_obfuscate: false,
             })
         };
 
@@ -319,9 +334,10 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
 // --- KeePass / KeePassXC CSV Import ---
 
 pub fn parse_keepass_csv(raw: &str) -> Result<ImportResult, ImportExportError> {
+    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut rdr = csv::ReaderBuilder::new()
         .flexible(true)
-        .from_reader(raw.as_bytes());
+        .from_reader(cleaned.as_bytes());
     let headers = rdr
         .headers()
         .map_err(|e| ImportExportError::ParseFailed(e.to_string()))?
@@ -341,6 +357,12 @@ pub fn parse_keepass_csv(raw: &str) -> Result<ImportResult, ImportExportError> {
     let i_url = find_any(&["URL", "Web Site", "Website"]);
     let i_notes = find_any(&["Notes", "Comments"]);
     let i_totp = find_any(&["TOTP", "OTP"]);
+
+    if i_title.is_none() && i_user.is_none() && i_pass.is_none() && i_url.is_none() {
+        return Err(ImportExportError::ParseFailed(
+            "Unrecognized KeePass CSV columns (expected Title, Username, Password, URL)".into(),
+        ));
+    }
 
     let now = Utc::now().to_rfc3339();
     let mut folder_by_name: HashMap<String, String> = HashMap::new();
@@ -399,6 +421,8 @@ pub fn parse_keepass_csv(raw: &str) -> Result<ImportResult, ImportExportError> {
                 password_updated_at: now.clone(),
                 auto_type_sequence: None,
                 auto_type_window_patterns: vec![],
+                auto_type_rules: vec![],
+                auto_type_obfuscate: false,
             }),
             reprompt: false,
             attachments: vec![],
@@ -447,11 +471,26 @@ pub struct ChromeCsvPreview {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenericImportResult {
+    pub imported_count: usize,
+    pub source_filename: String,
+    pub source_path: String,
+    pub shred_requested: bool,
+    pub csv_deleted: bool,
+    pub delete_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChromeCsvCommitResult {
     pub imported_new: usize,
     pub overwritten: usize,
     pub skipped_duplicates: usize,
     pub skipped_malformed: usize,
+    pub source_filename: String,
+    pub source_path: String,
+    pub shred_requested: bool,
+    pub csv_deleted: bool,
+    pub delete_error: Option<String>,
 }
 
 struct ParsedChromeRow {
@@ -714,6 +753,8 @@ pub fn commit_chrome_edge_csv(
                 password_updated_at: now.clone(),
                 auto_type_sequence: None,
                 auto_type_window_patterns: vec![],
+                auto_type_rules: vec![],
+                auto_type_obfuscate: false,
             }),
             reprompt: false,
             attachments: vec![],
@@ -729,7 +770,89 @@ pub fn commit_chrome_edge_csv(
         overwritten,
         skipped_duplicates,
         skipped_malformed: skipped.len(),
+        source_filename: String::new(),
+        source_path: String::new(),
+        shred_requested: false,
+        csv_deleted: false,
+        delete_error: None,
     })
+}
+
+/// Permanently overwrites, truncates, renames, and deletes a plaintext `.csv` file
+/// (bypassing the Windows Recycle Bin).
+///
+/// Strict safety checks:
+/// - Rejects directories, symlinks, and non-regular files via `symlink_metadata`.
+/// - Rejects any path without a `.csv` extension (case-insensitive).
+/// - Clears the Windows `READONLY` attribute if set.
+/// - Overwrites the exact byte length once with `OsRng` random bytes, calls `sync_all()`,
+///   truncates to 0 bytes, closes the handle, renames to a random sibling filename,
+///   and removes it permanently via `fs::remove_file`.
+pub fn secure_delete_file(path: &Path) -> Result<(), ImportExportError> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ImportExportError::SecureDeleteRejected("CSV file no longer exists on disk".into())
+        } else {
+            ImportExportError::Io(e)
+        }
+    })?;
+
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        return Err(ImportExportError::SecureDeleteRejected(
+            "Refusing to shred a symbolic link".into(),
+        ));
+    }
+    if !ft.is_file() {
+        return Err(ImportExportError::SecureDeleteRejected(
+            "Target path is not a regular file".into(),
+        ));
+    }
+
+    let is_csv = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("csv"))
+        .unwrap_or(false);
+    if !is_csv {
+        return Err(ImportExportError::SecureDeleteRejected(
+            "Refusing to shred non-.csv file".into(),
+        ));
+    }
+
+    // Clear Windows READONLY attribute if present so the file can be overwritten and removed.
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        perms.set_readonly(false);
+        fs::set_permissions(path, perms)?;
+    }
+
+    let file_len = meta.len();
+    {
+        let mut file = OpenOptions::new().write(true).open(path)?;
+        file.seek(SeekFrom::Start(0))?;
+
+        let mut remaining = file_len;
+        let mut buf = Zeroizing::new(vec![0u8; 64 * 1024]);
+        while remaining > 0 {
+            let chunk_len = remaining.min(buf.len() as u64) as usize;
+            OsRng.fill_bytes(&mut buf[..chunk_len]);
+            file.write_all(&buf[..chunk_len])?;
+            remaining -= chunk_len as u64;
+        }
+        file.sync_all()?;
+        file.set_len(0)?;
+        file.sync_all()?;
+    } // file handle dropped & closed here before rename/remove on Windows
+
+    // Rename in the same directory to obscure the original filename in directory metadata, then unlink.
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let random_name = format!(".ivshred_{}.tmp", uuid::Uuid::new_v4().simple());
+    let temp_path = parent.join(random_name);
+    fs::rename(path, &temp_path)?;
+    fs::remove_file(&temp_path)?;
+
+    Ok(())
 }
 
 // --- Encrypted Backup & Password-Protected JSON Export ---
@@ -881,6 +1004,8 @@ mod tests {
                 password_updated_at: now.clone(),
                 auto_type_sequence: None,
                 auto_type_window_patterns: vec![],
+                auto_type_rules: vec![],
+                auto_type_obfuscate: false,
             }),
             reprompt: false,
             attachments: vec![],
@@ -936,5 +1061,43 @@ mod tests {
         } else {
             panic!("expected login");
         }
+    }
+
+    #[test]
+    fn test_secure_delete_file_rejects_directory_and_non_csv() {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvault_shred_guard_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Directory must be rejected
+        let dir_res = secure_delete_file(&dir);
+        assert!(matches!(
+            dir_res,
+            Err(ImportExportError::SecureDeleteRejected(_))
+        ));
+        assert!(dir.exists());
+
+        // 2. Non-.csv file must be rejected and remain completely intact
+        let txt_path = dir.join("important_notes.txt");
+        fs::write(&txt_path, b"do not delete me").unwrap();
+        let txt_res = secure_delete_file(&txt_path);
+        assert!(matches!(
+            txt_res,
+            Err(ImportExportError::SecureDeleteRejected(_))
+        ));
+        assert_eq!(fs::read(&txt_path).unwrap(), b"do not delete me");
+
+        // 3. .json file must also be rejected
+        let json_path = dir.join("export.json");
+        fs::write(&json_path, b"{}").unwrap();
+        assert!(matches!(
+            secure_delete_file(&json_path),
+            Err(ImportExportError::SecureDeleteRejected(_))
+        ));
+        assert!(json_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

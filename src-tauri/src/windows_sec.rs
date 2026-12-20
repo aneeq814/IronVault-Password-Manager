@@ -277,7 +277,12 @@ mod win_impl {
             if GetLastInputInfo(&mut lii).as_bool() {
                 let now = GetTickCount();
                 let elapsed_ms = now.wrapping_sub(lii.dwTime);
-                (elapsed_ms / 1000) as u64
+                // Guard against minor Windows tick-resolution skew where dwTime is slightly ahead of GetTickCount
+                if elapsed_ms >= 0x8000_0000 {
+                    0
+                } else {
+                    (elapsed_ms / 1000) as u64
+                }
             } else {
                 0
             }

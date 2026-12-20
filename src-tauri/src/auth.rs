@@ -17,8 +17,9 @@ use crate::crypto::{
     VaultEnvelope,
 };
 use crate::import_export::{
-    commit_chrome_edge_csv, preview_chrome_edge_csv, ChromeCsvCommitResult, ChromeCsvPreview,
-    DuplicateMode, ImportExportError,
+    commit_chrome_edge_csv, parse_bitwarden_csv, parse_bitwarden_json, parse_keepass_csv,
+    preview_chrome_edge_csv, secure_delete_file, ChromeCsvCommitResult, ChromeCsvPreview,
+    DuplicateMode, GenericImportResult, ImportExportError,
 };
 use crate::media::{delete_media_blobs, media_dir_for, MediaError, MediaVariant};
 use crate::totp::{
@@ -27,8 +28,9 @@ use crate::totp::{
 };
 use crate::vault::{
     atomic_save_envelope, create_new_vault_file, load_configured_vault_path, read_envelope,
-    save_configured_vault_path, AttachmentMeta, Folder, ItemData, LoginData, MediaItem,
-    PasswordHistoryEntry, VaultError, VaultItem, VaultPayload, VaultSettings, MAX_PASSWORD_HISTORY,
+    save_configured_vault_path, AccessLogEntry, AttachmentMeta, Folder, ItemData, LoginData,
+    MediaItem, PasswordHistoryEntry, VaultError, VaultItem, VaultPayload, VaultSettings,
+    MAX_PASSWORD_HISTORY,
 };
 use crate::windows_hello::{
     check_windows_hello_availability, delete_hello_blob, read_hello_disk_file,
@@ -147,6 +149,7 @@ pub struct PendingTotpSession {
     pub vault_key: SecretKey256,
     pub keyfile_hash: Option<SecretKey256>,
     pub totp_secret: Zeroizing<Vec<u8>>,
+    pub last_activity: Instant,
 }
 
 pub struct PendingTotpSetup {
@@ -165,6 +168,11 @@ pub struct UnlockedSession {
     pub pending_totp_setup: Option<PendingTotpSetup>,
     pub media_session_token: String,
     pub reprompt_grants: HashMap<String, Instant>,
+    /// Exact path of a source `.csv` whose post-import shred failed (e.g., locked by Excel),
+    /// strictly bounding `retry_shred_csv` to that exact file and automatically cleared on lock.
+    pub pending_shred_csv_path: Option<PathBuf>,
+    /// Timestamp of last user activity inside IronVault (for accurate app-level idle auto-lock).
+    pub last_activity: Instant,
 }
 
 pub enum VaultState {
@@ -222,6 +230,8 @@ pub struct VaultManager {
     last_used_totp_step: Option<u64>,
     /// Tracks whether the user has unlocked with Master Password at least once in this app launch.
     unlocked_with_master_this_launch: bool,
+    /// Buffers failed unlock attempts while locked so they are persisted into the encrypted access log on next unlock.
+    pending_failed_log_entries: Vec<AccessLogEntry>,
     /// Override KDF params only for tests (defaults to hardened Argon2id 64 MiB / 3 / 4).
     kdf_override: Option<(u32, u32, u32)>,
 }
@@ -238,7 +248,40 @@ impl VaultManager {
             rate_limiter: RateLimiter::default(),
             last_used_totp_step: None,
             unlocked_with_master_this_launch: false,
+            pending_failed_log_entries: Vec::new(),
             kdf_override: None,
+        }
+    }
+
+    fn buffer_failed_unlock(&mut self, detail: &str) {
+        self.pending_failed_log_entries.push(AccessLogEntry {
+            timestamp: Utc::now().to_rfc3339(),
+            event: "unlock_failed".to_string(),
+            detail: detail.to_string(),
+            success: false,
+        });
+        if self.pending_failed_log_entries.len() > 25 {
+            self.pending_failed_log_entries.remove(0);
+        }
+    }
+
+    fn flush_access_logs_on_unlock(
+        &mut self,
+        payload: &mut VaultPayload,
+        unlock_event: &str,
+        unlock_detail: &str,
+    ) -> bool {
+        if payload.settings.access_log_enabled {
+            let drained: Vec<AccessLogEntry> =
+                self.pending_failed_log_entries.drain(..).collect();
+            for e in drained {
+                payload.access_log.insert(0, e);
+            }
+            payload.push_access_log(unlock_event, unlock_detail.to_string(), true);
+            true
+        } else {
+            self.pending_failed_log_entries.clear();
+            false
         }
     }
 
@@ -273,6 +316,41 @@ impl VaultManager {
     /// Immediately wipes all decrypted secrets & keys by transitioning to `VaultState::Locked`.
     pub fn lock(&mut self) {
         self.state = VaultState::Locked;
+    }
+
+    /// Records explicit user activity inside IronVault so app-level inactivity auto-lock
+    /// only triggers when the user has actually stopped interacting with IronVault.
+    pub fn touch_activity(&mut self) {
+        self.touch_activity_at(Instant::now());
+    }
+
+    pub fn touch_activity_at(&mut self, now: Instant) {
+        match &mut self.state {
+            VaultState::Unlocked(s) => s.last_activity = now,
+            VaultState::PendingTotp(p) => p.last_activity = now,
+            VaultState::Locked => {}
+        }
+    }
+
+    /// Returns `true` if the active session has exceeded its configured `idle_timeout_secs`
+    /// based on EITHER IronVault app-level inactivity OR system-wide OS idle time.
+    pub fn should_auto_lock_for_inactivity(&self, now: Instant, system_idle_secs: u64) -> bool {
+        match &self.state {
+            VaultState::Unlocked(s) => {
+                let timeout_secs = s.payload.settings.idle_timeout_secs;
+                if timeout_secs == 0 {
+                    return false;
+                }
+                let app_idle_secs = now.saturating_duration_since(s.last_activity).as_secs();
+                app_idle_secs >= timeout_secs || system_idle_secs >= timeout_secs
+            }
+            VaultState::PendingTotp(p) => {
+                let timeout_secs = 120u64;
+                let app_idle_secs = now.saturating_duration_since(p.last_activity).as_secs();
+                app_idle_secs >= timeout_secs || system_idle_secs >= timeout_secs
+            }
+            VaultState::Locked => false,
+        }
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -365,6 +443,8 @@ impl VaultManager {
             pending_totp_setup: None,
             media_session_token: generate_media_session_token(),
             reprompt_grants: HashMap::new(),
+            pending_shred_csv_path: None,
+            last_activity: Instant::now(),
         });
 
         Ok(self.status())
@@ -414,6 +494,7 @@ impl VaultManager {
             Ok(pair) => pair,
             Err(e) => {
                 self.rate_limiter.record_failure(Instant::now());
+                self.buffer_failed_unlock("Master Password or Keyfile authentication failed");
                 return Err(AuthError::Crypto(e));
             }
         };
@@ -432,6 +513,7 @@ impl VaultManager {
                 vault_key,
                 keyfile_hash,
                 totp_secret: secret,
+                last_activity: Instant::now(),
             });
             return Ok(UnlockStepResult {
                 state: "pending_totp".to_string(),
@@ -444,6 +526,8 @@ impl VaultManager {
         let mut payload: VaultPayload =
             serde_json::from_slice(&plain).map_err(|_| AuthError::Vault(VaultError::InvalidJson))?;
         let (purged, purged_media_ids, purged_att_ids) = payload.purge_expired_trash();
+        let log_written =
+            self.flush_access_logs_on_unlock(&mut payload, "unlock_password", "Unlocked with Master Password");
 
         self.rate_limiter.reset();
         self.unlocked_with_master_this_launch = true;
@@ -459,9 +543,11 @@ impl VaultManager {
             pending_totp_setup: None,
             media_session_token: generate_media_session_token(),
             reprompt_grants: HashMap::new(),
+            pending_shred_csv_path: None,
+            last_activity: Instant::now(),
         });
 
-        if purged > 0 {
+        if purged > 0 || log_written {
             self.persist_unlocked_vault()?;
             let mdir = media_dir_for(&self.vault_path);
             for mid in purged_media_ids {
@@ -531,21 +617,28 @@ impl VaultManager {
             if used_recovery_index.is_none() {
                 // `payload` drops here and is automatically zeroized!
                 self.rate_limiter.record_failure(Instant::now());
+                self.buffer_failed_unlock("Invalid 2FA TOTP or recovery code");
                 return Err(AuthError::InvalidTotpOrRecoveryCode);
             }
         }
 
         // Verification succeeded! Consume recovery code if used and transition to Unlocked.
         let mut needs_save = false;
-        if let Some(idx) = used_recovery_index {
+        let (unlock_ev, unlock_desc) = if let Some(idx) = used_recovery_index {
             payload.recovery_codes.remove(idx);
             needs_save = true;
-        }
+            ("unlock_recovery_code", "Unlocked with single-use emergency recovery code")
+        } else {
+            ("unlock_totp", "Unlocked with Master Password + Google Authenticator 2FA")
+        };
         if let Some(step) = matched_totp_step {
             self.last_used_totp_step = Some(step);
         }
         let (purged, purged_media_ids, purged_att_ids) = payload.purge_expired_trash();
         if purged > 0 {
+            needs_save = true;
+        }
+        if self.flush_access_logs_on_unlock(&mut payload, unlock_ev, unlock_desc) {
             needs_save = true;
         }
 
@@ -570,6 +663,8 @@ impl VaultManager {
             pending_totp_setup: None,
             media_session_token: generate_media_session_token(),
             reprompt_grants: HashMap::new(),
+            pending_shred_csv_path: None,
+            last_activity: Instant::now(),
         });
 
         if needs_save {
@@ -668,6 +763,19 @@ impl VaultManager {
             &payload_bytes,
         )?;
         atomic_save_envelope(&session.vault_path, &envelope)?;
+        Ok(())
+    }
+
+    /// Re-reads and cryptographically verifies the persisted `.vault` file on disk
+    /// (header, key wrapping, AEAD payload decryption, and JSON deserialization).
+    /// Used as a mandatory gate before shredding a source plaintext `.csv`.
+    pub fn verify_persisted_vault_readable(&self) -> Result<(), AuthError> {
+        let session = self.require_unlocked()?;
+        let env = read_envelope(&session.vault_path)?;
+        let (vault_key, _totp) = unlock_envelope_keys(&env, &session.master_key)?;
+        let plain = decrypt_envelope_payload(&env, &vault_key)?;
+        let _payload: VaultPayload =
+            serde_json::from_slice(&plain).map_err(|_| AuthError::Vault(VaultError::InvalidJson))?;
         Ok(())
     }
 
@@ -835,6 +943,11 @@ impl VaultManager {
             session.keyfile_required = new_keyfile_hash.is_some();
             session.keyfile_hash = new_keyfile_hash;
             session.payload.settings.windows_hello_enabled = false;
+            session.payload.push_access_log(
+                "master_password_changed",
+                "Master Password / Keyfile rotated".to_string(),
+                true,
+            );
         }
         delete_hello_blob(&self.vault_path);
         self.persist_unlocked_vault()?;
@@ -893,6 +1006,11 @@ impl VaultManager {
             session.payload.settings.windows_hello_enabled = true;
             session.payload.settings.windows_hello_require_master_on_launch =
                 require_master_on_launch;
+            session.payload.push_access_log(
+                "hello_enabled",
+                "Enabled Windows Hello DPAPI fast-unlock".to_string(),
+                true,
+            );
         }
         self.persist_unlocked_vault()?;
         Ok(self.get_hello_status())
@@ -902,6 +1020,11 @@ impl VaultManager {
         {
             let session = self.require_unlocked_mut()?;
             session.payload.settings.windows_hello_enabled = false;
+            session.payload.push_access_log(
+                "hello_disabled",
+                "Disabled Windows Hello fast-unlock".to_string(),
+                true,
+            );
         }
         delete_hello_blob(&self.vault_path);
         self.persist_unlocked_vault()?;
@@ -939,6 +1062,7 @@ impl VaultManager {
             Ok(pair) => pair,
             Err(e) => {
                 self.rate_limiter.record_failure(Instant::now());
+                self.buffer_failed_unlock("Master Password or Keyfile authentication failed");
                 return Err(AuthError::Crypto(e));
             }
         };
@@ -947,6 +1071,11 @@ impl VaultManager {
         let mut payload: VaultPayload =
             serde_json::from_slice(&plain).map_err(|_| AuthError::Vault(VaultError::InvalidJson))?;
         let (purged, purged_media_ids, purged_att_ids) = payload.purge_expired_trash();
+        let log_written = self.flush_access_logs_on_unlock(
+            &mut payload,
+            "unlock_windows_hello",
+            "Unlocked with Windows Hello",
+        );
 
         self.rate_limiter.reset();
         self.state = VaultState::Unlocked(UnlockedSession {
@@ -961,9 +1090,11 @@ impl VaultManager {
             pending_totp_setup: None,
             media_session_token: generate_media_session_token(),
             reprompt_grants: HashMap::new(),
+            pending_shred_csv_path: None,
+            last_activity: Instant::now(),
         });
 
-        if purged > 0 {
+        if purged > 0 || log_written {
             self.persist_unlocked_vault()?;
             let mdir = media_dir_for(&self.vault_path);
             for mid in purged_media_ids {
@@ -1013,16 +1144,102 @@ impl VaultManager {
         item_id: &str,
         master_password: Zeroizing<String>,
     ) -> Result<u64, AuthError> {
-        self.verify_session_master_password(&master_password)?;
-        let session = self.require_unlocked_mut()?;
-        if !session.payload.items.iter().any(|i| i.id == item_id) {
-            return Err(AuthError::ItemNotFound);
+        if let Err(e) = self.verify_session_master_password(&master_password) {
+            if let Ok(session) = self.require_unlocked_mut() {
+                session.payload.push_access_log(
+                    "reprompt_failed",
+                    "Failed Master Password re-prompt verification".to_string(),
+                    false,
+                );
+            }
+            return Err(e);
         }
-        session.reprompt_grants.insert(
-            item_id.to_string(),
-            Instant::now() + Duration::from_secs(REPROMPT_GRANT_SECS),
-        );
+        let item_title = {
+            let session = self.require_unlocked_mut()?;
+            let item = session
+                .payload
+                .items
+                .iter()
+                .find(|i| i.id == item_id)
+                .ok_or(AuthError::ItemNotFound)?;
+            let title = item.title.clone();
+            session.reprompt_grants.insert(
+                item_id.to_string(),
+                Instant::now() + Duration::from_secs(REPROMPT_GRANT_SECS),
+            );
+            session.payload.push_access_log(
+                "reprompt_verified",
+                format!("Verified re-prompt for \"{}\"", title),
+                true,
+            );
+            title
+        };
+        let _ = item_title;
+        let _ = self.persist_unlocked_vault();
         Ok(REPROMPT_GRANT_SECS)
+    }
+
+    // --- Encrypted Local Access & Security Log ---
+
+    pub fn get_access_log(&self) -> Result<Vec<AccessLogEntry>, AuthError> {
+        let session = self.require_unlocked()?;
+        Ok(session.payload.access_log.clone())
+    }
+
+    pub fn clear_access_log(&mut self) -> Result<(), AuthError> {
+        {
+            let session = self.require_unlocked_mut()?;
+            session.payload.access_log.clear();
+        }
+        self.persist_unlocked_vault()?;
+        Ok(())
+    }
+
+    pub fn record_access_event(
+        &mut self,
+        event: &str,
+        detail: String,
+        success: bool,
+    ) -> Result<(), AuthError> {
+        {
+            let session = self.require_unlocked_mut()?;
+            session.payload.push_access_log(event, detail, success);
+        }
+        self.persist_unlocked_vault()?;
+        Ok(())
+    }
+
+    /// Authorizes in-app encrypted attachment preview via the `ivmedia` local protocol,
+    /// strictly enforcing `Unlocked`, constant-time session token, and `reprompt` clearance.
+    pub fn authorize_attachment_preview(
+        &self,
+        token: &str,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Option<(PathBuf, SecretKey256, AttachmentMeta)> {
+        let session = match &self.state {
+            VaultState::Unlocked(s) => s,
+            _ => return None,
+        };
+        let expected = session.media_session_token.as_bytes();
+        let provided = token.as_bytes();
+        if expected.len() != provided.len() || !bool::from(expected.ct_eq(provided)) {
+            return None;
+        }
+        let item = session.payload.items.iter().find(|i| i.id == item_id)?;
+        if !Self::has_reprompt_clearance(session, item) {
+            return None;
+        }
+        let meta = item
+            .attachments
+            .iter()
+            .find(|a| a.id == attachment_id)?
+            .clone();
+        Some((
+            attachments_dir_for(&session.vault_path),
+            session.vault_key.clone_key(),
+            meta,
+        ))
     }
 
     /// Returns items for the list view, strictly redacting `reprompt: true` items unless cleared.
@@ -1313,6 +1530,21 @@ impl VaultManager {
         Ok(preview_chrome_edge_csv(raw_csv, &session.payload.items)?)
     }
 
+    pub fn preview_generic_csv(&self, format: &str, file_path: &Path) -> Result<usize, AuthError> {
+        let _session = self.require_unlocked()?;
+        let raw = Zeroizing::new(fs::read_to_string(file_path)?);
+        let parsed = match format {
+            "bitwarden_csv" => parse_bitwarden_csv(&raw)?,
+            "keepass_csv" => parse_keepass_csv(&raw)?,
+            _ => {
+                return Err(AuthError::ImportExport(ImportExportError::ParseFailed(
+                    "Unsupported CSV preview format".into(),
+                )))
+            }
+        };
+        Ok(parsed.items.len())
+    }
+
     pub fn commit_chrome_csv(
         &mut self,
         raw_csv: &str,
@@ -1331,6 +1563,262 @@ impl VaultManager {
         };
         self.persist_unlocked_vault()?;
         Ok(result)
+    }
+
+    pub fn commit_chrome_csv_with_shred(
+        &mut self,
+        file_path: &Path,
+        duplicate_mode: DuplicateMode,
+        target_folder_name: Option<String>,
+        shred_source_csv: bool,
+    ) -> Result<ChromeCsvCommitResult, AuthError> {
+        let _ = self.require_unlocked()?;
+        let raw = Zeroizing::new(fs::read_to_string(file_path)?);
+        let source_filename = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("import.csv")
+            .to_string();
+        let source_path = file_path.to_string_lossy().to_string();
+
+        let (prev_items, prev_folders, mut result) = {
+            let session = self.require_unlocked_mut()?;
+            let prev_items = session.payload.items.clone();
+            let prev_folders = session.payload.folders.clone();
+            let res = commit_chrome_edge_csv(
+                &raw,
+                &mut session.payload.items,
+                &mut session.payload.folders,
+                duplicate_mode,
+                target_folder_name,
+            );
+            match res {
+                Ok(r) => (prev_items, prev_folders, r),
+                Err(e) => {
+                    session.payload.items = prev_items;
+                    session.payload.folders = prev_folders;
+                    return Err(AuthError::ImportExport(e));
+                }
+            }
+        };
+
+        result.source_filename = source_filename.clone();
+        result.source_path = source_path;
+        result.shred_requested = shred_source_csv;
+
+        let written_count = result.imported_new + result.overwritten;
+        if written_count == 0 {
+            if shred_source_csv {
+                result.csv_deleted = false;
+                result.delete_error = Some(
+                    "No new or updated credentials were imported, so the original CSV file was left untouched."
+                        .to_string(),
+                );
+            }
+            return Ok(result);
+        }
+
+        // Persist & verify vault on disk BEFORE touching the source CSV!
+        if let Err(e) = self.persist_unlocked_vault() {
+            if let Ok(session) = self.require_unlocked_mut() {
+                session.payload.items = prev_items;
+                session.payload.folders = prev_folders;
+            }
+            return Err(e);
+        }
+        self.verify_persisted_vault_readable()?;
+
+        if let Ok(session) = self.require_unlocked_mut() {
+            session.pending_shred_csv_path = None;
+        }
+
+        if shred_source_csv {
+            match secure_delete_file(file_path) {
+                Ok(()) => {
+                    result.csv_deleted = true;
+                    result.delete_error = None;
+                    let _ = self.record_access_event(
+                        "csv_shredded",
+                        format!("Permanently shredded imported CSV \"{}\"", source_filename),
+                        true,
+                    );
+                }
+                Err(e) => {
+                    result.csv_deleted = false;
+                    result.delete_error = Some(e.to_string());
+                    if let Ok(session) = self.require_unlocked_mut() {
+                        session.pending_shred_csv_path = Some(file_path.to_path_buf());
+                    }
+                    let _ = self.record_access_event(
+                        "csv_shred_failed",
+                        format!("Could not shred imported CSV \"{}\"", source_filename),
+                        false,
+                    );
+                }
+            }
+        }
+
+        Ok(result)
+    }
+
+    pub fn import_from_file_with_shred(
+        &mut self,
+        format: &str,
+        file_path: &Path,
+        shred_source_csv: bool,
+    ) -> Result<GenericImportResult, AuthError> {
+        let _ = self.require_unlocked()?;
+        let raw = Zeroizing::new(fs::read_to_string(file_path)?);
+        let parsed = match format {
+            "bitwarden_json" => parse_bitwarden_json(&raw)?,
+            "bitwarden_csv" => parse_bitwarden_csv(&raw)?,
+            "keepass_csv" => parse_keepass_csv(&raw)?,
+            _ => {
+                return Err(AuthError::ImportExport(ImportExportError::ParseFailed(
+                    "Unsupported import format".into(),
+                )))
+            }
+        };
+
+        let is_csv_format = matches!(format, "bitwarden_csv" | "keepass_csv");
+        let effective_shred = shred_source_csv && is_csv_format;
+        let source_filename = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("import.csv")
+            .to_string();
+        let source_path = file_path.to_string_lossy().to_string();
+        let imported_count = parsed.items.len();
+
+        if imported_count == 0 {
+            return Ok(GenericImportResult {
+                imported_count: 0,
+                source_filename,
+                source_path,
+                shred_requested: effective_shred,
+                csv_deleted: false,
+                delete_error: if effective_shred {
+                    Some(
+                        "No credentials were imported, so the original CSV file was left untouched."
+                            .to_string(),
+                    )
+                } else {
+                    None
+                },
+            });
+        }
+
+        let (prev_items, prev_folders) = {
+            let session = self.require_unlocked_mut()?;
+            let prev_items = session.payload.items.clone();
+            let prev_folders = session.payload.folders.clone();
+            for folder in parsed.folders {
+                if !session
+                    .payload
+                    .folders
+                    .iter()
+                    .any(|f| f.name.eq_ignore_ascii_case(&folder.name))
+                {
+                    session.payload.folders.push(folder);
+                }
+            }
+            for item in parsed.items {
+                session.payload.items.push(item);
+            }
+            (prev_items, prev_folders)
+        };
+
+        // Persist & verify vault on disk BEFORE touching the source CSV!
+        if let Err(e) = self.persist_unlocked_vault() {
+            if let Ok(session) = self.require_unlocked_mut() {
+                session.payload.items = prev_items;
+                session.payload.folders = prev_folders;
+            }
+            return Err(e);
+        }
+        self.verify_persisted_vault_readable()?;
+
+        if let Ok(session) = self.require_unlocked_mut() {
+            session.pending_shred_csv_path = None;
+        }
+
+        let mut csv_deleted = false;
+        let mut delete_error = None;
+
+        if effective_shred {
+            match secure_delete_file(file_path) {
+                Ok(()) => {
+                    csv_deleted = true;
+                    let _ = self.record_access_event(
+                        "csv_shredded",
+                        format!("Permanently shredded imported CSV \"{}\"", source_filename),
+                        true,
+                    );
+                }
+                Err(e) => {
+                    csv_deleted = false;
+                    delete_error = Some(e.to_string());
+                    if let Ok(session) = self.require_unlocked_mut() {
+                        session.pending_shred_csv_path = Some(file_path.to_path_buf());
+                    }
+                    let _ = self.record_access_event(
+                        "csv_shred_failed",
+                        format!("Could not shred imported CSV \"{}\"", source_filename),
+                        false,
+                    );
+                }
+            }
+        }
+
+        Ok(GenericImportResult {
+            imported_count,
+            source_filename,
+            source_path,
+            shred_requested: effective_shred,
+            csv_deleted,
+            delete_error,
+        })
+    }
+
+    /// Retries shredding ONLY the exact `.csv` path whose post-import shred failed in this unlocked session.
+    pub fn retry_shred_pending_csv(&mut self, file_path: &Path) -> Result<(), AuthError> {
+        let expected = {
+            let session = self.require_unlocked()?;
+            session.pending_shred_csv_path.clone()
+        };
+        let Some(expected_path) = expected else {
+            return Err(AuthError::ImportExport(
+                ImportExportError::SecureDeleteRejected(
+                    "No pending CSV file is awaiting deletion".into(),
+                ),
+            ));
+        };
+        if expected_path != file_path {
+            return Err(AuthError::ImportExport(
+                ImportExportError::SecureDeleteRejected(
+                    "Retry path does not match the previously imported CSV file".into(),
+                ),
+            ));
+        }
+
+        // Re-verify vault on disk is still intact before shredding
+        self.verify_persisted_vault_readable()?;
+        secure_delete_file(&expected_path)?;
+
+        let source_filename = expected_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("import.csv")
+            .to_string();
+        if let Ok(session) = self.require_unlocked_mut() {
+            session.pending_shred_csv_path = None;
+        }
+        let _ = self.record_access_event(
+            "csv_shredded",
+            format!("Permanently shredded imported CSV \"{}\" on retry", source_filename),
+            true,
+        );
+        Ok(())
     }
 
     pub fn get_folders(&self) -> Result<Vec<Folder>, AuthError> {
@@ -1579,6 +2067,8 @@ impl VaultManager {
             let hello_launch_changed = session.payload.settings.windows_hello_require_master_on_launch
                 != new_settings.windows_hello_require_master_on_launch;
             session.payload.settings = new_settings.clone();
+            // Reset idle timer when settings are updated so lowering the timeout starts a fresh countdown
+            session.last_activity = Instant::now();
             if hello_launch_changed && read_hello_disk_file(&session.vault_path).is_some() {
                 let _ = save_hello_blob(
                     &session.vault_path,
@@ -1893,6 +2383,8 @@ mod tests {
                 password_updated_at: now.clone(),
                 auto_type_sequence: None,
                 auto_type_window_patterns: vec![],
+                auto_type_rules: vec![],
+                auto_type_obfuscate: false,
             }),
             reprompt: false,
             attachments: vec![],
@@ -2240,6 +2732,273 @@ mod tests {
             mgr.get_item_unredacted(&saved_id.id),
             Err(AuthError::RepromptRequired)
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_csv_import_shred_false_leaves_file_untouched() {
+        let (dir, vault_path) = temp_vault_path("csv_shred_false");
+        let csv_path = dir.join("chrome_export.csv");
+        let original_csv = concat!(
+            "name,url,username,password,note\n",
+            "GitHub,https://github.com,aneeq@example.com,SuperSecret!123,work account\n"
+        );
+        fs::write(&csv_path, original_csv).unwrap();
+
+        let mut mgr = VaultManager::with_fast_kdf_for_tests(vault_path);
+        mgr.create_vault(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+
+        let res = mgr
+            .commit_chrome_csv_with_shred(&csv_path, DuplicateMode::Skip, None, false)
+            .unwrap();
+        assert_eq!(res.imported_new, 1);
+        assert!(!res.shred_requested);
+        assert!(!res.csv_deleted);
+        assert!(res.delete_error.is_none());
+
+        // Original CSV must still exist with byte-for-byte identical contents
+        assert!(csv_path.exists());
+        assert_eq!(fs::read_to_string(&csv_path).unwrap(), original_csv);
+
+        // Lock & re-unlock from disk to verify credentials decrypt cleanly from .vault
+        mgr.lock();
+        mgr.unlock_with_password(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+        let items = mgr.get_items().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "GitHub");
+        if let ItemData::Login(ref l) = items[0].data {
+            assert_eq!(l.password, "SuperSecret!123");
+        } else {
+            panic!("expected Login item");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_csv_import_shred_true_deletes_csv_after_vault_verified() {
+        let (dir, vault_path) = temp_vault_path("csv_shred_true");
+        let chrome_csv = dir.join("edge_passwords.csv");
+        fs::write(
+            &chrome_csv,
+            "name,url,username,password,note\nGitLab,https://gitlab.local,dev,GitLabPass!999,ops\n",
+        )
+        .unwrap();
+
+        let bw_csv = dir.join("bitwarden_export.csv");
+        fs::write(
+            &bw_csv,
+            "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\nWork,0,login,Jira,notes,,0,https://jira.local,alice,JiraPass!777,\n",
+        )
+        .unwrap();
+
+        let mut mgr = VaultManager::with_fast_kdf_for_tests(vault_path);
+        mgr.create_vault(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+
+        // 1. Chrome/Edge CSV with shred = true
+        let r1 = mgr
+            .commit_chrome_csv_with_shred(&chrome_csv, DuplicateMode::Skip, None, true)
+            .unwrap();
+        assert_eq!(r1.imported_new, 1);
+        assert!(r1.shred_requested);
+        assert!(r1.csv_deleted);
+        assert!(r1.delete_error.is_none());
+        assert!(!chrome_csv.exists(), "Chrome CSV must be permanently deleted");
+
+        // 2. Bitwarden CSV with shred = true
+        let r2 = mgr
+            .import_from_file_with_shred("bitwarden_csv", &bw_csv, true)
+            .unwrap();
+        assert_eq!(r2.imported_count, 1);
+        assert!(r2.shred_requested);
+        assert!(r2.csv_deleted);
+        assert!(r2.delete_error.is_none());
+        assert!(!bw_csv.exists(), "Bitwarden CSV must be permanently deleted");
+
+        // Lock & re-unlock from .vault on disk to prove all credentials persisted & decrypt cleanly
+        mgr.lock();
+        mgr.unlock_with_password(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+        let items = mgr.get_items().unwrap();
+        assert_eq!(items.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_csv_import_shred_true_preserves_csv_on_malformed_or_save_failure() {
+        let (dir, vault_path) = temp_vault_path("csv_shred_fail");
+        let malformed_csv = dir.join("malformed.csv");
+        let malformed_content = "col_a,col_b\nfoo,bar\n";
+        fs::write(&malformed_csv, malformed_content).unwrap();
+
+        let mut mgr = VaultManager::with_fast_kdf_for_tests(vault_path.clone());
+        mgr.create_vault(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+
+        // 1. Malformed CSV must fail parse and leave file completely untouched
+        let err1 = mgr.commit_chrome_csv_with_shred(&malformed_csv, DuplicateMode::Skip, None, true);
+        assert!(err1.is_err());
+        assert!(malformed_csv.exists());
+        assert_eq!(fs::read_to_string(&malformed_csv).unwrap(), malformed_content);
+
+        let err2 = mgr.import_from_file_with_shred("bitwarden_csv", &malformed_csv, true);
+        assert!(err2.is_err());
+        assert!(malformed_csv.exists());
+        assert_eq!(fs::read_to_string(&malformed_csv).unwrap(), malformed_content);
+
+        // 2. Simulated vault save failure: point active session's vault_path to a directory
+        // so atomic_save_envelope fails; original valid CSV MUST remain completely untouched!
+        let valid_csv = dir.join("valid_keepass.csv");
+        let valid_content = "Group,Title,Username,Password,URL,Notes,TOTP\nBank,MyBank,alice,BankPass!999,https://bank.local,note,\n";
+        fs::write(&valid_csv, valid_content).unwrap();
+
+        let bad_dir_as_vault = dir.join("unwritable_dir_target");
+        fs::create_dir_all(&bad_dir_as_vault).unwrap();
+        if let VaultState::Unlocked(ref mut session) = mgr.state {
+            session.vault_path = bad_dir_as_vault;
+        }
+
+        let save_err = mgr.import_from_file_with_shred("keepass_csv", &valid_csv, true);
+        assert!(save_err.is_err(), "Vault save to directory path must fail");
+        assert!(
+            valid_csv.exists(),
+            "Original CSV MUST NOT be deleted when vault save fails"
+        );
+        assert_eq!(fs::read_to_string(&valid_csv).unwrap(), valid_content);
+        // Also verify in-memory payload rolled back cleanly
+        assert_eq!(mgr.get_items().unwrap().len(), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_csv_import_shred_true_handles_readonly_csv() {
+        let (dir, vault_path) = temp_vault_path("csv_shred_readonly");
+        let ro_csv = dir.join("readonly_passwords.csv");
+        fs::write(
+            &ro_csv,
+            "name,url,username,password,note\nProton,https://proton.me,me@proton.me,ProtonPass!555,\n",
+        )
+        .unwrap();
+
+        // Mark CSV as READONLY
+        let mut perms = fs::metadata(&ro_csv).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&ro_csv, perms).unwrap();
+        assert!(fs::metadata(&ro_csv).unwrap().permissions().readonly());
+
+        let mut mgr = VaultManager::with_fast_kdf_for_tests(vault_path);
+        mgr.create_vault(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+
+        let res = mgr
+            .commit_chrome_csv_with_shred(&ro_csv, DuplicateMode::Skip, None, true)
+            .unwrap();
+        assert_eq!(res.imported_new, 1);
+        assert!(res.csv_deleted);
+        assert!(res.delete_error.is_none());
+        assert!(!ro_csv.exists(), "Read-only CSV must have attribute cleared and be deleted");
+
+        // Verify credential decrypts from persisted vault
+        mgr.lock();
+        mgr.unlock_with_password(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+        let items = mgr.get_items().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Proton");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_csv_import_locked_file_keeps_import_and_allows_scoped_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (dir, vault_path) = temp_vault_path("csv_shred_locked_retry");
+        let locked_csv = dir.join("locked_by_excel.csv");
+        let other_csv = dir.join("unrelated.csv");
+        fs::write(
+            &locked_csv,
+            "name,url,username,password,note\nStripe,https://stripe.com,dev,StripePass!888,\n",
+        )
+        .unwrap();
+        fs::write(&other_csv, "name,url,username,password,note\n").unwrap();
+
+        let mut mgr = VaultManager::with_fast_kdf_for_tests(vault_path);
+        mgr.create_vault(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+
+        // Hold an open handle with FILE_SHARE_READ (1) only: reading succeeds, write/delete fails!
+        let lock_handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&locked_csv)
+            .unwrap();
+
+        let res = mgr
+            .commit_chrome_csv_with_shred(&locked_csv, DuplicateMode::Skip, None, true)
+            .unwrap();
+        // Import MUST succeed even though file was locked
+        assert_eq!(res.imported_new, 1);
+        assert!(res.shred_requested);
+        assert!(!res.csv_deleted);
+        assert!(res.delete_error.is_some());
+        assert!(locked_csv.exists());
+
+        // Retry with an unrelated CSV path MUST be strictly rejected!
+        assert!(mgr.retry_shred_pending_csv(&other_csv).is_err());
+        assert!(other_csv.exists());
+
+        // Release lock handle (user closes Excel), then retry deletes exact CSV cleanly
+        drop(lock_handle);
+        mgr.retry_shred_pending_csv(&locked_csv).unwrap();
+        assert!(!locked_csv.exists(), "Locked CSV should be shredded after retry");
+        assert!(other_csv.exists(), "Unrelated CSV must remain untouched");
+
+        // Second retry now has no pending CSV and fails cleanly
+        assert!(mgr.retry_shred_pending_csv(&locked_csv).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_app_level_idle_auto_lock_triggers_even_when_os_is_active() {
+        let (dir, vault_path) = temp_vault_path("idle_autolock");
+        let mut mgr = VaultManager::with_fast_kdf_for_tests(vault_path);
+        mgr.create_vault(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+
+        // Configure 1-minute (60s) idle auto-lock timeout
+        let mut settings = mgr.get_settings().unwrap();
+        settings.idle_timeout_secs = 60;
+        mgr.update_settings(settings, None).unwrap();
+
+        let t0 = Instant::now();
+        mgr.touch_activity_at(t0);
+
+        // At 59s with active PC (system_idle_secs = 0): must NOT lock yet
+        assert!(!mgr.should_auto_lock_for_inactivity(t0 + Duration::from_secs(59), 0));
+
+        // At 60s with active PC (system_idle_secs = 0, user working in Chrome/other apps): MUST lock!
+        assert!(mgr.should_auto_lock_for_inactivity(t0 + Duration::from_secs(60), 0));
+
+        // Explicit in-app activity at t0 + 45s resets the countdown cleanly
+        mgr.touch_activity_at(t0 + Duration::from_secs(45));
+        assert!(!mgr.should_auto_lock_for_inactivity(t0 + Duration::from_secs(104), 0));
+        assert!(mgr.should_auto_lock_for_inactivity(t0 + Duration::from_secs(105), 0));
+
+        // System-wide OS idle also triggers lock independently
+        assert!(mgr.should_auto_lock_for_inactivity(t0 + Duration::from_secs(50), 60));
+
+        // Locked vault never reports should_auto_lock
+        mgr.lock();
+        assert!(!mgr.should_auto_lock_for_inactivity(t0 + Duration::from_secs(500), 500));
 
         let _ = fs::remove_dir_all(&dir);
     }

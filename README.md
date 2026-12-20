@@ -4,11 +4,11 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 
 ## Download
 
-[![Download IronVault for Windows](https://img.shields.io/badge/Download-IronVault_v1.1.0_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.1.0/IronVault_1.1.0_x64-setup.exe)
+[![Download IronVault for Windows](https://img.shields.io/badge/Download-IronVault_v1.2.0_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe)
 
-- **Windows 10/11 (64-bit) Installer:** [IronVault_1.1.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.1.0/IronVault_1.1.0_x64-setup.exe) (1.72 MB)
+- **Windows 10/11 (64-bit) Installer:** [IronVault_1.2.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe) (1.76 MB)
 - **All Releases:** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases)
-- **SHA-256:** `e8d062e881e6b4428382d0512bd309715e063bc4cf48051972a295dc105b7f2a`
+- **SHA-256:** `52e557deb5ae29ae34cd3a5c8a35589aba11728e78cbb6b009ab9855b824b6d3`
 
 ## Key Features
 
@@ -24,22 +24,23 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 
 ### Windows Security Hardening
 - **Anti-Screen-Capture Shield** (`WDA_EXCLUDEFROMCAPTURE`) enabled by default
-- **Auto-Lock Monitors**: automatically locks on Windows session lock (`Win+L`), user switch, sleep/hibernate, OS-level idle timeout, or minimize to tray
-- **Auto-Clearing Clipboard**: automatically clears copied secrets after a configurable timeout
+- **Auto-Lock Monitors**: automatically locks on IronVault app-level inactivity, system-wide OS idle timeout, Windows session lock (`Win+L`), user switch, sleep/hibernate, or minimize to tray
+- **Encrypted Local Security & Access Log**: records unlocks, failed unlock attempts, re-prompts, backups, and CSV shred events inside the encrypted vault
+- **Auto-Clearing Clipboard**: automatically clears copied secrets after a configurable timeout (excluded from `Win+V` Clipboard History & Cloud Clipboard)
 - **Strict CSP**: external network connections disabled (local Tauri IPC & encrypted media protocol only) for true offline operation
 - **System Tray, Single-Instance & Global Hotkey**: enforces a single running instance (re-launching wakes and focuses the existing window without duplicate tray icons), plus quick summon via `Ctrl+Alt+Space` (configurable) or system tray
 
 ### Vault Management & Encrypted Media Vault
-- **Item Types**: Logins (with URLs, built-in TOTP generator, custom fields, password history, and custom Auto-Type sequences), Payment Cards, **Identities** (addresses, contact info, masked National ID/CNIC, Passport, Driver's License, Tax ID/SSN), Secure Notes, and Recovery/SSH Keys
-- **Encrypted Document Attachments**: attach arbitrary files (PDFs, `.pem`/`.p12` certs, IDs, up to 50 MB) to any item as AES-256-GCM `.ivatt` blobs with metadata AAD
+- **Item Types**: Logins (with URLs, built-in TOTP generator, custom fields, password history, per-window Auto-Type rules, and two-channel obfuscation), Payment Cards, **Identities** (addresses, contact info, masked National ID/CNIC, Passport, Driver's License, Tax ID/SSN), Secure Notes, and Recovery/SSH Keys — all with shared **Custom Fields**
+- **Encrypted Document Attachments & In-App Preview**: attach arbitrary files (PDFs, `.pem`/`.p12` certs, IDs, up to 50 MB) to any item as AES-256-GCM `.ivatt` blobs with metadata AAD, and preview images, PDFs, and text/cert files securely in-app without writing decrypted temp files to disk
 - **Live TOTP Authenticator Dashboard**: dedicated sidebar tab displaying synchronized 30s countdown rings, instant search, protected copy, and `reprompt` masking
-- **Global Auto-Type (100% Offline)**: KeePass-style `Ctrl+Alt+A` hotkey capturing foreground window title, confirmation picker, modifier-release wait, and Unicode `SendInput` keystroke injection (`{USERNAME}{TAB}{PASSWORD}{TOTP}{ENTER}`)
+- **Global Auto-Type (100% Offline)**: KeePass-style `Ctrl+Alt+A` hotkey capturing foreground window title, confirmation picker, per-window custom rules, optional two-channel obfuscation, modifier-release wait, and Unicode `SendInput` keystroke injection (`{USERNAME}{TAB}{PASSWORD}{TOTP}{ENTER}`)
 - **Fast Keyboard Shortcuts**: `ArrowUp`/`ArrowDown` navigation and `Ctrl+Shift+U/P/T/A` protected copy & Auto-Type shortcuts
 - **Encrypted Photos & Videos Vault**: dedicated media gallery with chunked **AES-256-GCM** encryption (`.ivblob` / `.ivthumb` sidecar store), zero-temp-file in-memory HTTP Range streaming for video seeking, fullscreen lightbox with zoom & video player, encrypted thumbnails, drag-and-drop import, optional delete-original-after-encrypting toggle, and folder/tag/favorite/trash support
 - **Organization**: Folders, tags, favorites, instant search, and soft-delete trash
 - **Password & Passphrase Generator**: customizable cryptographic random passwords and diceware-style passphrases
-- **Vault Health Audit**: identifies weak, reused, or stale credentials
-- **Full Encrypted Backups & Importers**: one-click Argon2id + AES-256-GCM `.ivbackup` full bundle (`personal.vault` + `media/` + `attachments/` + SHA-256 manifest) with staged verification & automatic `pre-restore-backup/` snapshot, plus **Chrome / Microsoft Edge CSV** (pre-import preview & duplicate resolution), Bitwarden JSON/CSV, and KeePass CSV importers
+- **Vault Health Audit & Offline Breach Check**: identifies weak, reused, or stale credentials, plus 100% offline HIBP SHA-1 password list binary search
+- **Chunked Full Encrypted Backups & Importers**: one-click chunked streaming Argon2id + AES-256-GCM `.ivbackup` v2 bundle (`personal.vault` + `media/` + `attachments/` + SHA-256 manifest) with live progress bars, staged verification & automatic `pre-restore-backup/` snapshot, plus **Chrome / Microsoft Edge CSV** (pre-import preview & duplicate resolution), Bitwarden JSON/CSV, and KeePass CSV importers with **opt-in post-import plaintext CSV shredding**
 
 ## Tech Stack
 

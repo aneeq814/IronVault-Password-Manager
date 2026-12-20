@@ -13,6 +13,7 @@ use crate::crypto::{
 
 pub const MAX_BACKUPS: usize = 5;
 pub const MAX_PASSWORD_HISTORY: usize = 10;
+pub const MAX_ACCESS_LOG_ENTRIES: usize = 200;
 pub const TRASH_RETENTION_DAYS: i64 = 30;
 
 #[derive(Debug, Error)]
@@ -61,6 +62,21 @@ pub struct AttachmentMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct AutoTypeWindowRule {
+    pub window_pattern: String,
+    pub sequence: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct AccessLogEntry {
+    pub timestamp: String,
+    pub event: String,
+    pub detail: String,
+    #[zeroize(skip)]
+    pub success: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct LoginData {
     pub username: String,
     pub password: String,
@@ -74,6 +90,10 @@ pub struct LoginData {
     pub auto_type_sequence: Option<String>,
     #[serde(default)]
     pub auto_type_window_patterns: Vec<String>,
+    #[serde(default)]
+    pub auto_type_rules: Vec<AutoTypeWindowRule>,
+    #[serde(default)]
+    pub auto_type_obfuscate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -85,6 +105,8 @@ pub struct CardData {
     pub cvv: String,
     pub pin: String,
     pub brand: String,
+    #[serde(default)]
+    pub custom_fields: Vec<CustomField>,
     pub notes: String,
 }
 
@@ -99,6 +121,8 @@ pub struct RecoveryKeyData {
     pub identifier: String,
     pub secret_value: String,
     pub passphrase: String,
+    #[serde(default)]
+    pub custom_fields: Vec<CustomField>,
     pub notes: String,
 }
 
@@ -195,6 +219,11 @@ impl VaultItem {
                 c.cvv.clear();
                 c.pin.clear();
                 c.notes.clear();
+                for f in &mut c.custom_fields {
+                    if f.field_type == CustomFieldType::Hidden {
+                        f.value.clear();
+                    }
+                }
             }
             ItemData::SecureNote(n) => {
                 n.content.clear();
@@ -203,6 +232,11 @@ impl VaultItem {
                 k.secret_value.clear();
                 k.passphrase.clear();
                 k.notes.clear();
+                for f in &mut k.custom_fields {
+                    if f.field_type == CustomFieldType::Hidden {
+                        f.value.clear();
+                    }
+                }
             }
             ItemData::Identity(id) => {
                 id.national_id.clear();
@@ -315,6 +349,8 @@ pub struct VaultSettings {
     pub windows_hello_enabled: bool,
     #[serde(default = "default_true")]
     pub windows_hello_require_master_on_launch: bool,
+    #[serde(default = "default_true")]
+    pub access_log_enabled: bool,
 }
 
 impl Default for VaultSettings {
@@ -329,6 +365,7 @@ impl Default for VaultSettings {
             auto_type_delay_ms: default_auto_type_delay_ms(),
             windows_hello_enabled: false,
             windows_hello_require_master_on_launch: true,
+            access_log_enabled: true,
         }
     }
 }
@@ -341,6 +378,8 @@ pub struct VaultPayload {
     pub folders: Vec<Folder>,
     pub recovery_codes: Vec<HashedRecoveryCode>,
     pub settings: VaultSettings,
+    #[serde(default)]
+    pub access_log: Vec<AccessLogEntry>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -367,9 +406,26 @@ impl VaultPayload {
             ],
             recovery_codes: Vec::new(),
             settings: VaultSettings::default(),
+            access_log: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
         }
+    }
+
+    pub fn push_access_log(&mut self, event: &str, detail: String, success: bool) {
+        if !self.settings.access_log_enabled {
+            return;
+        }
+        self.access_log.insert(
+            0,
+            AccessLogEntry {
+                timestamp: Utc::now().to_rfc3339(),
+                event: event.to_string(),
+                detail,
+                success,
+            },
+        );
+        self.access_log.truncate(MAX_ACCESS_LOG_ENTRIES);
     }
 
     /// Purges items and media items that have been in Trash for more than 30 days.
@@ -426,6 +482,10 @@ impl Zeroize for VaultPayload {
             m.zeroize();
         }
         self.media_items.clear();
+        for entry in &mut self.access_log {
+            entry.zeroize();
+        }
+        self.access_log.clear();
         self.recovery_codes.clear();
     }
 }
@@ -661,6 +721,8 @@ mod tests {
                 password_updated_at: now.clone(),
                 auto_type_sequence: None,
                 auto_type_window_patterns: vec![],
+                auto_type_rules: vec![],
+                auto_type_obfuscate: false,
             }),
             reprompt: false,
             attachments: vec![],

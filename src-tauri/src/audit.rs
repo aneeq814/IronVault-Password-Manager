@@ -1,9 +1,30 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::Path;
+use zeroize::Zeroizing;
 
 use crate::crypto::sha256_bytes;
 use crate::vault::{ItemData, VaultItem};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HibpBreachMatch {
+    pub item_id: String,
+    pub title: String,
+    pub username: String,
+    pub breach_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfflineHibpReport {
+    pub checked_logins: usize,
+    pub unique_passwords_checked: usize,
+    pub breached_items: Vec<HibpBreachMatch>,
+    pub hibp_file_size_bytes: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditItemRef {
@@ -184,6 +205,163 @@ pub fn run_vault_health_audit(items: &[VaultItem]) -> VaultHealthReport {
     }
 }
 
+fn sha1_upper_hex(password: &str) -> Zeroizing<String> {
+    let mut hasher = Sha1::new();
+    hasher.update(password.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(40);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02X}", b);
+    }
+    Zeroizing::new(out)
+}
+
+fn parse_hibp_line(line: &str) -> Option<(&str, u64)> {
+    let trimmed = line.trim();
+    let (hash_part, count_part) = trimmed.split_once(':')?;
+    if hash_part.len() != 40 {
+        return None;
+    }
+    let count: u64 = count_part.trim().parse().ok()?;
+    Some((hash_part, count))
+}
+
+/// Performs O(log N) binary search over a sorted offline HIBP SHA-1 hash text file
+/// (`<40-char-HEX>:<count>` per line), requiring constant RAM even on multi-GB files.
+fn binary_search_sorted_hibp(
+    file: &mut File,
+    file_len: u64,
+    target_upper_hex: &str,
+) -> Option<u64> {
+    if file_len == 0 {
+        return None;
+    }
+    let mut lo: u64 = 0;
+    let mut hi: u64 = file_len;
+    let mut reader = BufReader::with_capacity(16 * 1024, file);
+    let mut line = String::new();
+
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if reader.seek(SeekFrom::Start(mid)).is_err() {
+            return None;
+        }
+        line.clear();
+        let line_start = if mid > 0 {
+            let skipped = reader.read_line(&mut line).ok()?;
+            line.clear();
+            mid + skipped as u64
+        } else {
+            0
+        };
+
+        if line_start >= hi {
+            if mid == lo {
+                break;
+            }
+            hi = mid;
+            continue;
+        }
+
+        let n = reader.read_line(&mut line).ok()?;
+        if n == 0 {
+            break;
+        }
+        if let Some((hash_part, count)) = parse_hibp_line(&line) {
+            let cmp = hash_part.to_ascii_uppercase();
+            match cmp.as_str().cmp(target_upper_hex) {
+                std::cmp::Ordering::Equal => return Some(count),
+                std::cmp::Ordering::Less => lo = line_start + n as u64,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        } else {
+            lo = line_start + n as u64;
+        }
+    }
+    None
+}
+
+/// Checks all active Login passwords against a local offline Have I Been Pwned SHA-1
+/// hash list (`SHA1:COUNT` format) with zero network access and zero plaintext leakage.
+pub fn check_passwords_against_offline_hibp_file(
+    items: &[VaultItem],
+    hibp_path: &Path,
+) -> Result<OfflineHibpReport, String> {
+    let mut file = File::open(hibp_path).map_err(|e| format!("Could not open HIBP file: {}", e))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Could not read HIBP metadata: {}", e))?
+        .len();
+
+    let mut hash_to_logins: HashMap<String, Vec<(&str, &str, &str)>> = HashMap::new();
+    let mut checked_logins = 0usize;
+
+    for item in items {
+        if item.deleted_at.is_some() {
+            continue;
+        }
+        if let ItemData::Login(ref l) = item.data {
+            if l.password.is_empty() {
+                continue;
+            }
+            checked_logins += 1;
+            let h = sha1_upper_hex(&l.password);
+            hash_to_logins
+                .entry((*h).clone())
+                .or_default()
+                .push((&item.id, &item.title, &l.username));
+        }
+    }
+
+    let unique_passwords_checked = hash_to_logins.len();
+    let mut found_counts: HashMap<String, u64> = HashMap::new();
+
+    for hash in hash_to_logins.keys() {
+        if let Some(count) = binary_search_sorted_hibp(&mut file, file_len, hash) {
+            found_counts.insert(hash.clone(), count);
+        }
+    }
+
+    if file_len <= 20 * 1024 * 1024 && found_counts.len() < hash_to_logins.len() {
+        let _ = file.seek(SeekFrom::Start(0));
+        let reader = BufReader::with_capacity(64 * 1024, &file);
+        for line_res in reader.lines() {
+            let Ok(line) = line_res else {
+                continue;
+            };
+            if let Some((hash_part, count)) = parse_hibp_line(&line) {
+                let upper = hash_part.to_ascii_uppercase();
+                if hash_to_logins.contains_key(&upper) {
+                    found_counts.insert(upper, count);
+                }
+            }
+        }
+    }
+
+    let mut breached_items = Vec::new();
+    for (hash, count) in found_counts {
+        if let Some(entries) = hash_to_logins.get(&hash) {
+            for (id, title, username) in entries {
+                breached_items.push(HibpBreachMatch {
+                    item_id: (*id).to_string(),
+                    title: (*title).to_string(),
+                    username: (*username).to_string(),
+                    breach_count: count,
+                });
+            }
+        }
+    }
+    breached_items.sort_by(|a, b| b.breach_count.cmp(&a.breach_count));
+
+    Ok(OfflineHibpReport {
+        checked_logins,
+        unique_passwords_checked,
+        breached_items,
+        hibp_file_size_bytes: file_len,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +386,8 @@ mod tests {
                 password_updated_at: ts.clone(),
                 auto_type_sequence: None,
                 auto_type_window_patterns: vec![],
+                auto_type_rules: vec![],
+                auto_type_obfuscate: false,
             }),
             reprompt: false,
             attachments: vec![],
@@ -233,5 +413,35 @@ mod tests {
         assert_eq!(report.old_passwords.len(), 1);
         assert_eq!(report.missing_2fa.len(), 2);
         assert!(report.health_score < 100);
+    }
+
+    #[test]
+    fn test_offline_hibp_sha1_binary_search_check() {
+        let dir = std::env::temp_dir().join(format!("ironvault_hibp_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hibp_file = dir.join("pwned-passwords-sha1.txt");
+
+        let mut lines = vec![
+            "000000005AD76BD555C1D6D771DE417A4B87E4B4:10",
+            "5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8:9545824",
+            "B7A875FC1EA228B9061041B7CEC4BD3C52AB3CE3:42010",
+            "CBFDAC6008F9CAB4083784CBD1874F76618D2A97:126927",
+            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:1",
+        ];
+        lines.sort();
+        std::fs::write(&hibp_file, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let items = vec![
+            mk_login("BreachedOne", "password123", 10, None),
+            mk_login("SafeUnique", "VeryUnique!Random#Phrase2026$XyZ", 5, None),
+        ];
+
+        let report = check_passwords_against_offline_hibp_file(&items, &hibp_file).unwrap();
+        assert_eq!(report.checked_logins, 2);
+        assert_eq!(report.breached_items.len(), 1);
+        assert_eq!(report.breached_items[0].title, "BreachedOne");
+        assert_eq!(report.breached_items[0].breach_count, 126927);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

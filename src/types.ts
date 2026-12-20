@@ -20,6 +20,38 @@ export interface AttachmentMeta {
   created_at: string;
 }
 
+export interface AutoTypeWindowRule {
+  window_pattern: string;
+  sequence: string;
+}
+
+export interface AccessLogEntry {
+  timestamp: string;
+  event: string;
+  detail: string;
+  success: boolean;
+}
+
+export interface ProgressEventDto {
+  phase: string;
+  percent: number;
+  detail: string;
+}
+
+export interface HibpBreachMatch {
+  item_id: string;
+  title: string;
+  username: string;
+  breach_count: number;
+}
+
+export interface OfflineHibpReport {
+  checked_logins: number;
+  unique_passwords_checked: number;
+  breached_items: HibpBreachMatch[];
+  hibp_file_size_bytes: number;
+}
+
 export interface LoginData {
   type: "login";
   username: string;
@@ -32,6 +64,8 @@ export interface LoginData {
   password_updated_at: string;
   auto_type_sequence?: string | null;
   auto_type_window_patterns?: string[];
+  auto_type_rules?: AutoTypeWindowRule[];
+  auto_type_obfuscate?: boolean;
 }
 
 export interface CardData {
@@ -43,6 +77,7 @@ export interface CardData {
   cvv: string;
   pin: string;
   brand: string;
+  custom_fields?: CustomField[];
   notes: string;
 }
 
@@ -57,6 +92,7 @@ export interface RecoveryKeyData {
   identifier: string;
   secret_value: string;
   passphrase: string;
+  custom_fields?: CustomField[];
   notes: string;
 }
 
@@ -147,6 +183,7 @@ export interface VaultSettings {
   auto_type_delay_ms: number;
   windows_hello_enabled: boolean;
   windows_hello_require_master_on_launch: boolean;
+  access_log_enabled: boolean;
 }
 
 export interface HelloStatusDto {
@@ -182,6 +219,7 @@ export interface AutoTypeCandidateDto {
   reprompt: boolean;
   has_totp: boolean;
   sequence: string;
+  obfuscate: boolean;
   match_score: number;
   match_reason: string | null;
 }
@@ -224,11 +262,25 @@ export interface ChromeCsvPreview {
   skipped: ChromeCsvSkippedRow[];
 }
 
+export interface GenericImportResult {
+  imported_count: number;
+  source_filename: string;
+  source_path: string;
+  shred_requested: boolean;
+  csv_deleted: boolean;
+  delete_error: string | null;
+}
+
 export interface ChromeCsvCommitResult {
   imported_new: number;
   overwritten: number;
   skipped_duplicates: number;
   skipped_malformed: number;
+  source_filename: string;
+  source_path: string;
+  shred_requested: boolean;
+  csv_deleted: boolean;
+  delete_error: string | null;
 }
 
 export interface VaultStatusDto {

@@ -28,11 +28,13 @@ import {
 import { api } from "../api";
 import type {
   AttachmentMeta,
+  AutoTypeWindowRule,
   CustomField,
   CustomFieldType,
   Folder,
   VaultItem,
 } from "../types";
+import { AttachmentPreviewModal } from "./AttachmentPreviewModal";
 import { ColorizedSecret } from "./ColorizedSecret";
 import { TotpRing } from "./TotpRing";
 
@@ -45,6 +47,7 @@ function formatAttachmentBytes(bytes: number): string {
 interface ItemInspectorProps {
   item: VaultItem | null;
   folders: Folder[];
+  sessionToken: string | null;
   startInEdit?: boolean;
   onSave: (item: VaultItem) => Promise<void>;
   onToggleFavorite: (id: string) => Promise<void>;
@@ -67,6 +70,7 @@ interface ItemInspectorProps {
 export function ItemInspector({
   item,
   folders,
+  sessionToken,
   startInEdit = false,
   onSave,
   onToggleFavorite,
@@ -90,10 +94,12 @@ export function ItemInspector({
   const [showHistory, setShowHistory] = useState(false);
   const [saving, setSaving] = useState(false);
   const [attBusy, setAttBusy] = useState(false);
+  const [previewAtt, setPreviewAtt] = useState<AttachmentMeta | null>(null);
 
   useEffect(() => {
     setUnlockedItem(null);
     setGrantRemainingSecs(0);
+    setPreviewAtt(null);
     setDraft(item ? structuredClone(item) : null);
     setTagsText(item ? item.tags.join(", ") : "");
     setPatternsText(
@@ -979,6 +985,92 @@ export function ItemInspector({
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
                   />
                 </div>
+
+                <label className="flex items-center gap-2 pt-1 text-[11px] text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={!!draft.data.auto_type_obfuscate}
+                    onChange={(e) =>
+                      draft.data.type === "login" &&
+                      setDraft({
+                        ...draft,
+                        data: { ...draft.data, auto_type_obfuscate: e.target.checked },
+                      })
+                    }
+                    className="accent-indigo-500 cursor-pointer"
+                  />
+                  <span>
+                    Enable Two-Channel Auto-Type Obfuscation{" "}
+                    <span className="text-zinc-500">(splits secret across SendInput + Win+V-excluded paste)</span>
+                  </span>
+                </label>
+
+                <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-medium text-zinc-400">
+                      Per-Window Sequence Overrides (e.g. *Two-factor* → {"{TOTP}{ENTER}"})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (draft.data.type !== "login") return;
+                        const nextRule: AutoTypeWindowRule = {
+                          window_pattern: "",
+                          sequence: "{TOTP}{ENTER}",
+                        };
+                        setDraft({
+                          ...draft,
+                          data: {
+                            ...draft.data,
+                            auto_type_rules: [...(draft.data.auto_type_rules ?? []), nextRule],
+                          },
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" /> Add Rule
+                    </button>
+                  </div>
+                  {(draft.data.auto_type_rules ?? []).map((rule, ridx) => (
+                    <div key={ridx} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={rule.window_pattern}
+                        onChange={(e) => {
+                          if (draft.data.type !== "login") return;
+                          const rules = [...(draft.data.auto_type_rules ?? [])];
+                          rules[ridx] = { ...rule, window_pattern: e.target.value };
+                          setDraft({ ...draft, data: { ...draft.data, auto_type_rules: rules } });
+                        }}
+                        placeholder="*Two-factor*"
+                        className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 font-mono text-[11px] text-zinc-200"
+                      />
+                      <input
+                        type="text"
+                        value={rule.sequence}
+                        onChange={(e) => {
+                          if (draft.data.type !== "login") return;
+                          const rules = [...(draft.data.auto_type_rules ?? [])];
+                          rules[ridx] = { ...rule, sequence: e.target.value };
+                          setDraft({ ...draft, data: { ...draft.data, auto_type_rules: rules } });
+                        }}
+                        placeholder="{TOTP}{ENTER}"
+                        className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 font-mono text-[11px] text-cyan-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (draft.data.type !== "login") return;
+                          const rules = (draft.data.auto_type_rules ?? []).filter((_, i) => i !== ridx);
+                          setDraft({ ...draft, data: { ...draft.data, auto_type_rules: rules } });
+                        }}
+                        className="rounded p-1 text-zinc-500 hover:text-red-400 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -1196,6 +1288,19 @@ export function ItemInspector({
               />
             </div>
 
+            <CustomFieldsSection
+              editing={editing}
+              fields={draft.data.custom_fields ?? []}
+              revealed={revealed}
+              keyPrefix="card-cf"
+              onToggleReveal={toggleReveal}
+              onCopy={onCopy}
+              onChange={(fields) =>
+                draft.data.type === "card" &&
+                setDraft({ ...draft, data: { ...draft.data, custom_fields: fields } })
+              }
+            />
+
             <NotesField
               editing={editing}
               value={draft.data.notes}
@@ -1365,6 +1470,19 @@ export function ItemInspector({
               onCopy={() =>
                 draft.data.type === "recovery_key" &&
                 void onCopy(draft.data.passphrase, "Key Passphrase")
+              }
+            />
+
+            <CustomFieldsSection
+              editing={editing}
+              fields={draft.data.custom_fields ?? []}
+              revealed={revealed}
+              keyPrefix="key-cf"
+              onToggleReveal={toggleReveal}
+              onCopy={onCopy}
+              onChange={(fields) =>
+                draft.data.type === "recovery_key" &&
+                setDraft({ ...draft, data: { ...draft.data, custom_fields: fields } })
               }
             />
 
@@ -1583,6 +1701,19 @@ export function ItemInspector({
               />
             </div>
 
+            <CustomFieldsSection
+              editing={editing}
+              fields={draft.data.custom_fields ?? []}
+              revealed={revealed}
+              keyPrefix="id-cf"
+              onToggleReveal={toggleReveal}
+              onCopy={onCopy}
+              onChange={(fields) =>
+                draft.data.type === "identity" &&
+                setDraft({ ...draft, data: { ...draft.data, custom_fields: fields } })
+              }
+            />
+
             <NotesField
               editing={editing}
               value={draft.data.notes}
@@ -1641,6 +1772,19 @@ export function ItemInspector({
                       <button
                         type="button"
                         disabled={attBusy}
+                        onClick={() =>
+                          ensureRepromptThen(`preview "${att.filename}"`, () => {
+                            setPreviewAtt(att);
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[11px] text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                        title="Preview In-Memory (Zero Temp Files)"
+                      >
+                        <Eye className="h-3 w-3" /> Preview
+                      </button>
+                      <button
+                        type="button"
+                        disabled={attBusy}
                         onClick={() => handleExportAttachment(att)}
                         className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 hover:border-cyan-500/50 cursor-pointer"
                         title="Decrypt & Save Copy"
@@ -1688,6 +1832,182 @@ export function ItemInspector({
           </div>
         )}
       </div>
+
+      {/* In-App Encrypted Attachment Preview Modal */}
+      {previewAtt && item.id && (
+        <AttachmentPreviewModal
+          itemId={item.id}
+          attachment={previewAtt}
+          sessionToken={sessionToken}
+          onExport={handleExportAttachment}
+          onCopy={onCopy}
+          onClose={() => setPreviewAtt(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function CustomFieldsSection({
+  editing,
+  fields,
+  revealed,
+  keyPrefix,
+  onToggleReveal,
+  onCopy,
+  onChange,
+}: {
+  editing: boolean;
+  fields: CustomField[];
+  revealed: Record<string, boolean>;
+  keyPrefix: string;
+  onToggleReveal: (key: string) => void;
+  onCopy: (secret: string, label: string) => Promise<void>;
+  onChange: (next: CustomField[]) => void;
+}) {
+  return (
+    <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[11px] font-medium text-zinc-400">Custom Fields</span>
+        {editing && (
+          <button
+            type="button"
+            onClick={() =>
+              onChange([...fields, { name: "", value: "", field_type: "text" }])
+            }
+            className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+          >
+            <Plus className="h-3 w-3" /> Add Field
+          </button>
+        )}
+      </div>
+      {editing ? (
+        <div className="space-y-2">
+          {fields.map((cf, idx) => (
+            <div key={idx} className="flex items-center gap-2">
+              <select
+                value={cf.field_type}
+                onChange={(e) => {
+                  const list = [...fields];
+                  list[idx] = {
+                    ...cf,
+                    field_type: e.target.value as CustomFieldType,
+                    value: e.target.value === "boolean" ? "true" : cf.value,
+                  };
+                  onChange(list);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-300"
+              >
+                <option value="text">Text</option>
+                <option value="hidden">Hidden</option>
+                <option value="boolean">Boolean</option>
+              </select>
+              <input
+                type="text"
+                value={cf.name}
+                onChange={(e) => {
+                  const list = [...fields];
+                  list[idx] = { ...cf, name: e.target.value };
+                  onChange(list);
+                }}
+                placeholder="Field name"
+                className="w-36 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
+              />
+              {cf.field_type === "boolean" ? (
+                <label className="flex flex-1 items-center gap-2 text-xs text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={cf.value === "true"}
+                    onChange={(e) => {
+                      const list = [...fields];
+                      list[idx] = { ...cf, value: e.target.checked ? "true" : "false" };
+                      onChange(list);
+                    }}
+                    className="accent-cyan-500"
+                  />
+                  {cf.value === "true" ? "Yes" : "No"}
+                </label>
+              ) : (
+                <input
+                  type={cf.field_type === "hidden" ? "password" : "text"}
+                  value={cf.value}
+                  onChange={(e) => {
+                    const list = [...fields];
+                    list[idx] = { ...cf, value: e.target.value };
+                    onChange(list);
+                  }}
+                  placeholder="Value"
+                  className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-200"
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => onChange(fields.filter((_, i) => i !== idx))}
+                className="rounded p-1 text-zinc-500 hover:text-red-400 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+          {fields.length === 0 && (
+            <p className="text-xs text-zinc-600">No custom fields</p>
+          )}
+        </div>
+      ) : fields.length > 0 ? (
+        <div className="space-y-2">
+          {fields.map((cf, idx) => {
+            const rk = `${keyPrefix}-${idx}`;
+            return (
+              <div
+                key={idx}
+                className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] text-zinc-400">{cf.name}</div>
+                  <div className="text-xs mt-0.5">
+                    {cf.field_type === "boolean" ? (
+                      <span className="inline-flex items-center gap-1 text-cyan-300">
+                        <Check className="h-3 w-3" />{" "}
+                        {cf.value === "true" ? "Enabled / True" : "Disabled / False"}
+                      </span>
+                    ) : cf.field_type === "hidden" ? (
+                      <ColorizedSecret value={cf.value} masked={!revealed[rk]} />
+                    ) : (
+                      <span className="font-mono text-zinc-200 selectable">{cf.value}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {cf.field_type === "hidden" && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleReveal(rk)}
+                      className="rounded p-1 text-zinc-400 hover:bg-zinc-800 cursor-pointer"
+                    >
+                      {revealed[rk] ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                  {cf.field_type !== "boolean" && (
+                    <button
+                      type="button"
+                      onClick={() => void onCopy(cf.value, cf.name || "Field")}
+                      className="rounded p-1 text-zinc-400 hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <span className="text-xs text-zinc-600">—</span>
+      )}
     </div>
   );
 }

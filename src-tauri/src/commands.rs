@@ -8,9 +8,13 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use zeroize::Zeroizing;
 
 use crate::attachments::{
-    delete_attachment_blob, encrypt_file_to_attachment, export_attachment_to_file,
+    decrypt_attachment_bytes, delete_attachment_blob, encrypt_file_to_attachment,
+    export_attachment_to_file,
 };
-use crate::audit::{run_vault_health_audit, VaultHealthReport};
+use crate::audit::{
+    check_passwords_against_offline_hibp_file, run_vault_health_audit, OfflineHibpReport,
+    VaultHealthReport,
+};
 use crate::auth::{
     AuthenticatorEntryDto, KeyfileChangeAction, TotpSetupConfirmDto, TotpSetupInitDto,
     UnlockStepResult, VaultManager, VaultStatusDto,
@@ -20,8 +24,8 @@ use crate::autotype::{
     resolve_autotype_actions, AutoTypeCandidateDto, CapturedWindow, DEFAULT_AUTOTYPE_SEQUENCE,
 };
 use crate::backup::{
-    create_full_backup_bundle, verify_and_restore_backup_bundle, BackupCreateSummary,
-    BackupRestoreSummary,
+    create_full_backup_bundle_with_progress, verify_and_restore_backup_bundle_with_progress,
+    BackupCreateSummary, BackupRestoreSummary, ProgressEventDto,
 };
 use crate::crypto::generate_keyfile_bytes;
 use crate::generator::{
@@ -29,16 +33,15 @@ use crate::generator::{
     PasswordGenOptions,
 };
 use crate::import_export::{
-    export_encrypted_vault_backup, export_password_protected_json, parse_bitwarden_csv,
-    parse_bitwarden_json, parse_keepass_csv, ChromeCsvCommitResult, ChromeCsvPreview,
-    DuplicateMode,
+    export_encrypted_vault_backup, export_password_protected_json, ChromeCsvCommitResult,
+    ChromeCsvPreview, DuplicateMode, GenericImportResult,
 };
 use crate::media::{
     delete_media_blobs, detect_media_type, encrypt_bytes_to_variant, encrypt_file_to_blob,
     export_blob_to_file, MediaVariant, DEFAULT_MEDIA_CHUNK_SIZE,
 };
 use crate::totp::{compute_item_totp, TotpCodeInfo};
-use crate::vault::{Folder, MediaItem, VaultItem, VaultSettings};
+use crate::vault::{AccessLogEntry, Folder, MediaItem, VaultItem, VaultSettings};
 use crate::windows_hello::HelloStatusDto;
 use crate::windows_sec::{
     clear_clipboard_if_owned, copy_secret_to_clipboard, set_window_screen_shield,
@@ -291,6 +294,12 @@ pub fn verify_unlock_totp(
 pub fn lock_vault(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     lock_vault_and_notify(&app, &state.vault, "manual");
     Ok(())
+}
+
+#[tauri::command]
+pub fn record_vault_activity(state: State<'_, AppState>) {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.touch_activity();
 }
 
 // --- Google Authenticator 2FA Setup & Management ---
@@ -582,22 +591,26 @@ pub async fn pick_save_file(
 }
 
 #[tauri::command]
+pub fn preview_generic_csv_import(
+    state: State<'_, AppState>,
+    format: String, // "bitwarden_csv" | "keepass_csv"
+    file_path: String,
+) -> Result<usize, String> {
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.preview_generic_csv(&format, &PathBuf::from(file_path))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn import_from_file(
     state: State<'_, AppState>,
     format: String, // "bitwarden_json" | "bitwarden_csv" | "keepass_csv"
     file_path: String,
-) -> Result<usize, String> {
-    let raw = Zeroizing::new(fs::read_to_string(&file_path).map_err(|e| e.to_string())?);
-    let parsed = match format.as_str() {
-        "bitwarden_json" => parse_bitwarden_json(&raw),
-        "bitwarden_csv" => parse_bitwarden_csv(&raw),
-        "keepass_csv" => parse_keepass_csv(&raw),
-        _ => return Err("Unsupported import format".to_string()),
-    }
-    .map_err(|e| e.to_string())?;
-
+    shred_source_csv: Option<bool>,
+) -> Result<GenericImportResult, String> {
+    let shred = shred_source_csv.unwrap_or(false);
     let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.import_items_and_folders(parsed.folders, parsed.items)
+    mgr.import_from_file_with_shred(&format, &PathBuf::from(file_path), shred)
         .map_err(|e| e.to_string())
 }
 
@@ -680,12 +693,14 @@ pub fn get_media_items(state: State<'_, AppState>) -> Result<Vec<MediaItem>, Str
 
 #[tauri::command]
 pub async fn import_media_files(
+    app: AppHandle,
     state: State<'_, AppState>,
     paths: Vec<String>,
     folder_id: Option<String>,
     delete_originals: bool,
 ) -> Result<MediaImportSummary, String> {
     let vault_arc = Arc::clone(&state.vault);
+    let total_files = paths.len().max(1);
     tauri::async_runtime::spawn_blocking(move || {
         let mut summary = MediaImportSummary {
             imported: Vec::new(),
@@ -694,13 +709,23 @@ pub async fn import_media_files(
             delete_errors: Vec::new(),
         };
 
-        for raw_path in paths {
+        for (idx, raw_path) in paths.into_iter().enumerate() {
             let src_path = PathBuf::from(&raw_path);
             let file_name = src_path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("media")
                 .to_string();
+
+            let pct = ((idx * 100) / total_files) as u8;
+            let _ = app.emit(
+                "media-import-progress",
+                ProgressEventDto {
+                    phase: "encrypting".to_string(),
+                    percent: pct,
+                    detail: format!("Encrypting {}/{}: {}", idx + 1, total_files, file_name),
+                },
+            );
 
             let (kind, mime_type) = match detect_media_type(&src_path) {
                 Ok(pair) => pair,
@@ -790,6 +815,15 @@ pub async fn import_media_files(
                 }
             }
         }
+
+        let _ = app.emit(
+            "media-import-progress",
+            ProgressEventDto {
+                phase: "done".to_string(),
+                percent: 100,
+                detail: format!("Encrypted {} file(s)", summary.imported.len()),
+            },
+        );
 
         Ok(summary)
     })
@@ -1076,6 +1110,31 @@ pub fn delete_item_attachment(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn preview_text_attachment(
+    state: State<'_, AppState>,
+    item_id: String,
+    attachment_id: String,
+) -> Result<String, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (att_dir, vault_key, meta) = {
+            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.get_attachment_export_context(&item_id, &attachment_id)
+                .map_err(|e| e.to_string())?
+        };
+        if meta.size_bytes > 512 * 1024 {
+            return Err("Text preview is limited to files up to 512 KB (use Save to export larger files)".to_string());
+        }
+        let plain = decrypt_attachment_bytes(&att_dir, &item_id, &meta, &vault_key)
+            .map_err(|e| e.to_string())?;
+        String::from_utf8(plain.to_vec())
+            .map_err(|_| "File is not valid UTF-8 text".to_string())
+    })
+    .await
+    .map_err(|e| format!("Preview task failed: {}", e))?
+}
+
 // --- Feature 3: Live TOTP Authenticator Dashboard ---
 
 #[tauri::command]
@@ -1134,6 +1193,7 @@ pub async fn execute_auto_type(
     state: State<'_, AppState>,
     item_id: String,
     target_hwnd: Option<isize>,
+    sequence_override: Option<String>,
 ) -> Result<(), String> {
     let (login, delay_ms) = {
         let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
@@ -1162,7 +1222,6 @@ pub async fn execute_auto_type(
             "No previous external window detected. Focus the target app/browser first, or press the Global Auto-Type hotkey.".to_string()
         })?;
 
-    // Clear pending target once consumed
     {
         let mut p = state
             .pending_autotype_window
@@ -1171,30 +1230,36 @@ pub async fn execute_auto_type(
         *p = None;
     }
 
-    let seq_str = login
-        .auto_type_sequence
+    let seq_str = sequence_override
         .as_deref()
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            login
+                .auto_type_sequence
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+        })
         .unwrap_or(DEFAULT_AUTOTYPE_SEQUENCE);
     let tokens = parse_autotype_sequence(seq_str).map_err(|e| e.to_string())?;
     let actions = resolve_autotype_actions(&tokens, &login).map_err(|e| e.to_string())?;
+    let obfuscate = login.auto_type_obfuscate;
 
-    // Minimize IronVault so focus transitions cleanly back to the target application
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.minimize();
     }
 
     tauri::async_runtime::spawn_blocking(move || {
-        focus_and_inject_autotype(hwnd, &actions, delay_ms).map_err(|e| e.to_string())
+        focus_and_inject_autotype(hwnd, &actions, delay_ms, obfuscate).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Auto-Type execution failed: {}", e))?
 }
 
-// --- Feature 5: Full Encrypted .ivbackup Bundle & Chrome/Edge CSV Importer ---
+// --- Feature 5: Full Encrypted .ivbackup Bundle (v2 Chunked Streaming) & Chrome/Edge CSV Importer ---
 
 #[tauri::command]
 pub async fn create_full_backup(
+    app: AppHandle,
     state: State<'_, AppState>,
     master_password: String,
     totp_code: Option<String>,
@@ -1208,7 +1273,7 @@ pub async fn create_full_backup(
         .filter(|s| !s.is_empty())
         .map(Zeroizing::new);
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let summary = tauri::async_runtime::spawn_blocking(move || {
         let vault_path = {
             let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
             mgr.verify_sensitive_action_with_totp(&mp, totp.as_deref().map(|s| s.as_str()))
@@ -1216,11 +1281,36 @@ pub async fn create_full_backup(
             mgr.vault_path.clone()
         };
         let passphrase = custom_bp.unwrap_or(mp);
-        create_full_backup_bundle(&vault_path, passphrase, &PathBuf::from(dest_path))
-            .map_err(|e| e.to_string())
+        let summary = create_full_backup_bundle_with_progress(
+            &vault_path,
+            passphrase,
+            &PathBuf::from(&dest_path),
+            |phase, percent, detail| {
+                let _ = app.emit(
+                    "backup-progress",
+                    ProgressEventDto {
+                        phase: phase.to_string(),
+                        percent,
+                        detail,
+                    },
+                );
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+        if let Ok(mut mgr) = vault_arc.lock() {
+            let _ = mgr.record_access_event(
+                "backup_exported",
+                format!("Created full encrypted .ivbackup ({} files)", summary.total_files),
+                true,
+            );
+        }
+        Ok::<_, String>(summary)
     })
     .await
-    .map_err(|e| format!("Backup creation failed: {}", e))?
+    .map_err(|e| format!("Backup creation failed: {}", e))??;
+
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -1232,21 +1322,66 @@ pub async fn restore_full_backup(
 ) -> Result<BackupRestoreSummary, String> {
     let vault_arc = Arc::clone(&state.vault);
     let bp = Zeroizing::new(backup_passphrase);
+    let app_for_emit = app.clone();
 
     let summary = tauri::async_runtime::spawn_blocking(move || {
         let live_vault_path = {
             let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
             mgr.vault_path.clone()
         };
-        verify_and_restore_backup_bundle(&PathBuf::from(backup_path), bp, &live_vault_path)
-            .map_err(|e| e.to_string())
+        verify_and_restore_backup_bundle_with_progress(
+            &PathBuf::from(backup_path),
+            bp,
+            &live_vault_path,
+            |phase, percent, detail| {
+                let _ = app_for_emit.emit(
+                    "backup-progress",
+                    ProgressEventDto {
+                        phase: phase.to_string(),
+                        percent,
+                        detail,
+                    },
+                );
+            },
+        )
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Restore task failed: {}", e))??;
 
-    // Lock vault cleanly so the user unlocks fresh into the restored state
     lock_vault_and_notify(&app, &state.vault, "backup_restored");
     Ok(summary)
+}
+
+// --- Local Encrypted Access Log & Offline HIBP SHA-1 Check ---
+
+#[tauri::command]
+pub fn get_access_log(state: State<'_, AppState>) -> Result<Vec<AccessLogEntry>, String> {
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.get_access_log().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clear_access_log(state: State<'_, AppState>) -> Result<(), String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.clear_access_log().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_offline_hibp(
+    state: State<'_, AppState>,
+    hibp_path: String,
+) -> Result<OfflineHibpReport, String> {
+    let items = {
+        let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.get_items_for_internal_audit()
+            .map_err(|e| e.to_string())?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        check_passwords_against_offline_hibp_file(&items, &PathBuf::from(hibp_path))
+    })
+    .await
+    .map_err(|e| format!("Offline HIBP scan failed: {}", e))?
 }
 
 #[tauri::command]
@@ -1265,9 +1400,22 @@ pub fn commit_chrome_edge_csv(
     file_path: String,
     duplicate_mode: DuplicateMode,
     target_folder_name: Option<String>,
+    shred_source_csv: Option<bool>,
 ) -> Result<ChromeCsvCommitResult, String> {
-    let raw = Zeroizing::new(fs::read_to_string(&file_path).map_err(|e| e.to_string())?);
+    let shred = shred_source_csv.unwrap_or(false);
     let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.commit_chrome_csv(&raw, duplicate_mode, target_folder_name)
+    mgr.commit_chrome_csv_with_shred(
+        &PathBuf::from(file_path),
+        duplicate_mode,
+        target_folder_name,
+        shred,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn retry_shred_csv(state: State<'_, AppState>, file_path: String) -> Result<(), String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.retry_shred_pending_csv(&PathBuf::from(file_path))
         .map_err(|e| e.to_string())
 }

@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
+  AlertTriangle,
   Archive,
   CheckCircle2,
   Copy,
@@ -17,13 +19,16 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import type {
   ChromeCsvPreview,
   DuplicateMode,
   HelloStatusDto,
+  ProgressEventDto,
   TotpSetupInitDto,
   VaultSettings,
   VaultStatusDto,
@@ -53,15 +58,18 @@ export function SettingsView({
     auto_type_delay_ms: 20,
     windows_hello_enabled: false,
     windows_hello_require_master_on_launch: true,
+    access_log_enabled: true,
   };
 
   // Windows Security / Ergonomics local state
   const [idleSecs, setIdleSecs] = useState(settings.idle_timeout_secs);
   const [clipSecs, setClipSecs] = useState(settings.clipboard_clear_secs);
   const [lockOnTray, setLockOnTray] = useState(settings.lock_on_minimize_to_tray);
+  const [accessLogEnabled, setAccessLogEnabled] = useState(settings.access_log_enabled ?? true);
   const [hotkey, setHotkey] = useState(settings.global_hotkey);
   const [autoTypeHotkey, setAutoTypeHotkey] = useState(settings.auto_type_hotkey);
   const [autoTypeDelayMs, setAutoTypeDelayMs] = useState(settings.auto_type_delay_ms);
+  const [backupProgress, setBackupProgress] = useState<ProgressEventDto | null>(null);
   const [shieldModalOpen, setShieldModalOpen] = useState(false);
   const [shieldReauthPw, setShieldReauthPw] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
@@ -93,7 +101,32 @@ export function SettingsView({
   const [chromePreview, setChromePreview] = useState<ChromeCsvPreview | null>(null);
   const [chromeDupMode, setChromeDupMode] = useState<DuplicateMode>("skip");
   const [chromeFolderName, setChromeFolderName] = useState("Imported from Chrome/Edge");
+  const [chromeShredCsv, setChromeShredCsv] = useState(false);
   const [chromeBusy, setChromeBusy] = useState(false);
+
+  // Bitwarden / KeePass CSV Pre-Import Confirmation Modal state (shred ALWAYS defaults to false)
+  const [genericCsvModal, setGenericCsvModal] = useState<{
+    format: "bitwarden_csv" | "keepass_csv";
+    label: string;
+    filePath: string;
+    filename: string;
+    itemCount: number;
+  } | null>(null);
+  const [genericShredCsv, setGenericShredCsv] = useState(false);
+  const [genericCsvBusy, setGenericCsvBusy] = useState(false);
+
+  // Post-Import CSV Result Banner (for all CSV importers, including locked-file retry)
+  const [csvImportBanner, setCsvImportBanner] = useState<{
+    importedCount: number;
+    detailsSuffix?: string;
+    sourceFilename: string;
+    sourcePath: string;
+    shredRequested: boolean;
+    csvDeleted: boolean;
+    deleteError: string | null;
+    canRetryDelete: boolean;
+  } | null>(null);
+  const [retryingShred, setRetryingShred] = useState(false);
 
   useEffect(() => {
     void api
@@ -104,6 +137,15 @@ export function SettingsView({
       })
       .catch(() => setHelloStatus(null));
   }, [status.vault_path, status.settings?.windows_hello_enabled]);
+
+  useEffect(() => {
+    const p = listen<ProgressEventDto>("backup-progress", (e) => {
+      setBackupProgress(e.payload);
+    });
+    return () => {
+      void p.then((fn) => fn());
+    };
+  }, []);
 
   // Google Authenticator 2FA Setup / Disable / Recovery
   const [totpStep, setTotpStep] = useState<"idle" | "reauth" | "scan" | "disable" | "regen">("idle");
@@ -130,30 +172,62 @@ export function SettingsView({
   const [exportFilePw, setExportFilePw] = useState("");
   const [exportBusy, setExportBusy] = useState(false);
 
-  const handleSaveGeneralSettings = async () => {
+  // Keep local form fields synchronized whenever vault settings refresh
+  useEffect(() => {
+    if (!status.settings) return;
+    setIdleSecs(status.settings.idle_timeout_secs);
+    setClipSecs(status.settings.clipboard_clear_secs);
+    setLockOnTray(status.settings.lock_on_minimize_to_tray);
+    setAccessLogEnabled(status.settings.access_log_enabled ?? true);
+    setHotkey(status.settings.global_hotkey);
+    setAutoTypeHotkey(status.settings.auto_type_hotkey);
+    setAutoTypeDelayMs(status.settings.auto_type_delay_ms);
+  }, [status.settings]);
+
+  const hasUnsavedGeneralSettings =
+    idleSecs !== settings.idle_timeout_secs ||
+    clipSecs !== settings.clipboard_clear_secs ||
+    lockOnTray !== settings.lock_on_minimize_to_tray ||
+    accessLogEnabled !== (settings.access_log_enabled ?? true) ||
+    hotkey.trim() !== settings.global_hotkey ||
+    autoTypeHotkey.trim() !== settings.auto_type_hotkey ||
+    autoTypeDelayMs !== settings.auto_type_delay_ms;
+
+  const persistGeneralSettings = async (
+    overrides?: Partial<VaultSettings>,
+    toastMsg = "Security, Auto-Type & Windows ergonomics settings saved",
+  ) => {
     setSavingSettings(true);
     try {
       await api.updateSettings(
         {
-          idle_timeout_secs: idleSecs,
-          clipboard_clear_secs: clipSecs,
-          lock_on_minimize_to_tray: lockOnTray,
+          idle_timeout_secs: overrides?.idle_timeout_secs ?? idleSecs,
+          clipboard_clear_secs: overrides?.clipboard_clear_secs ?? clipSecs,
+          lock_on_minimize_to_tray: overrides?.lock_on_minimize_to_tray ?? lockOnTray,
           screen_shield_enabled: settings.screen_shield_enabled,
-          global_hotkey: hotkey.trim() || "Ctrl+Alt+Space",
-          auto_type_hotkey: autoTypeHotkey.trim() || "Ctrl+Alt+A",
-          auto_type_delay_ms: Math.max(5, Math.min(200, autoTypeDelayMs)),
+          global_hotkey: (overrides?.global_hotkey ?? hotkey).trim() || "Ctrl+Alt+Space",
+          auto_type_hotkey: (overrides?.auto_type_hotkey ?? autoTypeHotkey).trim() || "Ctrl+Alt+A",
+          auto_type_delay_ms: Math.max(
+            5,
+            Math.min(200, overrides?.auto_type_delay_ms ?? autoTypeDelayMs),
+          ),
           windows_hello_enabled: settings.windows_hello_enabled,
           windows_hello_require_master_on_launch: helloRequireLaunch,
+          access_log_enabled: overrides?.access_log_enabled ?? accessLogEnabled,
         },
         null,
       );
       await onRefreshAll();
-      onToast("Security, Auto-Type & Windows ergonomics settings saved");
+      onToast(toastMsg);
     } catch (e) {
       onToast(String(e), "error");
     } finally {
       setSavingSettings(false);
     }
+  };
+
+  const handleSaveGeneralSettings = async () => {
+    await persistGeneralSettings();
   };
 
   // --- Windows Hello Handlers ---
@@ -252,6 +326,7 @@ export function SettingsView({
       onToast(String(err), "error");
     } finally {
       setBackupBusy(false);
+      setBackupProgress(null);
     }
   };
 
@@ -288,6 +363,7 @@ export function SettingsView({
       onToast(String(err), "error");
     } finally {
       setRestoreBusy(false);
+      setBackupProgress(null);
     }
   };
 
@@ -306,6 +382,7 @@ export function SettingsView({
       setChromePreview(preview);
       setChromeDupMode("skip");
       setChromeFolderName("Imported from Chrome/Edge");
+      setChromeShredCsv(false); // MUST always default to unchecked on open
     } catch (err) {
       onToast(String(err), "error");
     }
@@ -313,23 +390,75 @@ export function SettingsView({
 
   const handleCommitChromeCsv = async () => {
     if (!chromeCsvPath) return;
+    const shouldShred = chromeShredCsv;
     setChromeBusy(true);
     try {
       const res = await api.commitChromeEdgeCsv(
         chromeCsvPath,
         chromeDupMode,
         chromeFolderName.trim() || null,
+        shouldShred,
       );
       setChromeCsvPath(null);
       setChromePreview(null);
+      setChromeShredCsv(false);
       await onRefreshAll();
-      onToast(
-        `Chrome/Edge import complete: ${res.imported_new} added, ${res.overwritten} overwritten, ${res.skipped_duplicates} duplicates skipped`,
-      );
+      const writtenCount = res.imported_new + res.overwritten;
+      const detailsSuffix =
+        res.overwritten > 0 || res.skipped_duplicates > 0
+          ? ` (${res.imported_new} new, ${res.overwritten} overwritten, ${res.skipped_duplicates} duplicates skipped)`
+          : undefined;
+      setCsvImportBanner({
+        importedCount: writtenCount,
+        detailsSuffix,
+        sourceFilename: res.source_filename,
+        sourcePath: res.source_path,
+        shredRequested: res.shred_requested,
+        csvDeleted: res.csv_deleted,
+        deleteError: res.delete_error,
+        canRetryDelete: res.shred_requested && !res.csv_deleted && writtenCount > 0,
+      });
+      if (res.shred_requested && res.csv_deleted) {
+        onToast(
+          `Imported ${writtenCount} credentials and permanently shredded ${res.source_filename}`,
+        );
+      } else if (res.shred_requested && res.delete_error) {
+        onToast(
+          `Imported ${writtenCount} credentials, but could not delete ${res.source_filename}`,
+          "error",
+        );
+      } else {
+        onToast(
+          `Chrome/Edge import complete: ${res.imported_new} added, ${res.overwritten} overwritten, ${res.skipped_duplicates} duplicates skipped`,
+        );
+      }
     } catch (err) {
       onToast(String(err), "error");
     } finally {
       setChromeBusy(false);
+    }
+  };
+
+  const handleRetryShredCsv = async () => {
+    if (!csvImportBanner) return;
+    setRetryingShred(true);
+    try {
+      await api.retryShredCsv(csvImportBanner.sourcePath);
+      setCsvImportBanner({
+        ...csvImportBanner,
+        csvDeleted: true,
+        deleteError: null,
+        canRetryDelete: false,
+      });
+      onToast(`Permanently shredded and deleted ${csvImportBanner.sourceFilename}`);
+    } catch (err) {
+      setCsvImportBanner({
+        ...csvImportBanner,
+        deleteError: String(err),
+      });
+      onToast(String(err), "error");
+    } finally {
+      setRetryingShred(false);
     }
   };
 
@@ -477,15 +606,67 @@ export function SettingsView({
         ? "Bitwarden JSON"
         : format === "bitwarden_csv"
           ? "Bitwarden CSV"
-          : "KeePass CSV";
+          : "KeePass / KeePassXC CSV";
     try {
       const path = await api.pickOpenFile(`Import ${label}`, label, ext);
       if (!path) return;
-      const count = await api.importFromFile(format, path);
-      await onRefreshAll();
-      onToast(`Imported ${count} item(s) from ${label} into encrypted vault`);
+      if (format === "bitwarden_json") {
+        const res = await api.importFromFile(format, path, false);
+        await onRefreshAll();
+        onToast(`Imported ${res.imported_count} item(s) from ${label} into encrypted vault`);
+        return;
+      }
+      // For CSV importers, open Pre-Import Confirmation with opt-in shred checkbox (unchecked by default)
+      const itemCount = await api.previewGenericCsvImport(format, path);
+      const filename = path.split(/[\\/]/).pop() || "import.csv";
+      setGenericShredCsv(false); // MUST always default to unchecked on open
+      setGenericCsvModal({
+        format,
+        label,
+        filePath: path,
+        filename,
+        itemCount,
+      });
     } catch (err) {
       onToast(String(err), "error");
+    }
+  };
+
+  const handleCommitGenericCsv = async () => {
+    if (!genericCsvModal) return;
+    const modal = genericCsvModal;
+    const shouldShred = genericShredCsv;
+    setGenericCsvBusy(true);
+    try {
+      const res = await api.importFromFile(modal.format, modal.filePath, shouldShred);
+      setGenericCsvModal(null);
+      setGenericShredCsv(false);
+      await onRefreshAll();
+      setCsvImportBanner({
+        importedCount: res.imported_count,
+        sourceFilename: res.source_filename,
+        sourcePath: res.source_path,
+        shredRequested: res.shred_requested,
+        csvDeleted: res.csv_deleted,
+        deleteError: res.delete_error,
+        canRetryDelete: res.shred_requested && !res.csv_deleted && res.imported_count > 0,
+      });
+      if (res.shred_requested && res.csv_deleted) {
+        onToast(
+          `Imported ${res.imported_count} credentials and permanently shredded ${res.source_filename}`,
+        );
+      } else if (res.shred_requested && res.delete_error) {
+        onToast(
+          `Imported ${res.imported_count} credentials, but could not delete ${res.source_filename}`,
+          "error",
+        );
+      } else {
+        onToast(`Imported ${res.imported_count} credentials from ${modal.label} into encrypted vault`);
+      }
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setGenericCsvBusy(false);
     }
   };
 
@@ -932,7 +1113,16 @@ export function SettingsView({
               <label className="block text-zinc-400 mb-1.5">Idle Auto-Lock Timeout</label>
               <select
                 value={idleSecs}
-                onChange={(e) => setIdleSecs(Number(e.target.value))}
+                disabled={savingSettings}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setIdleSecs(next);
+                  const mins = Math.round(next / 60);
+                  void persistGeneralSettings(
+                    { idle_timeout_secs: next },
+                    `Idle auto-lock timeout set to ${mins} ${mins === 1 ? "minute" : "minutes"}`,
+                  );
+                }}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-zinc-100"
               >
                 <option value={60}>1 minute</option>
@@ -942,6 +1132,9 @@ export function SettingsView({
                 <option value={900}>15 minutes</option>
                 <option value={1800}>30 minutes</option>
               </select>
+              <p className="mt-1 text-[10px] text-zinc-500">
+                Locks IronVault after this period of inactivity in IronVault (or system-wide idle). Saves immediately.
+              </p>
             </div>
 
             <div>
@@ -950,7 +1143,15 @@ export function SettingsView({
               </label>
               <select
                 value={clipSecs}
-                onChange={(e) => setClipSecs(Number(e.target.value))}
+                disabled={savingSettings}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setClipSecs(next);
+                  void persistGeneralSettings(
+                    { clipboard_clear_secs: next },
+                    `Clipboard auto-clear set to ${next} seconds`,
+                  );
+                }}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-zinc-100"
               >
                 <option value={10}>10 seconds</option>
@@ -1001,7 +1202,37 @@ export function SettingsView({
               <input
                 type="checkbox"
                 checked={lockOnTray}
-                onChange={(e) => setLockOnTray(e.target.checked)}
+                disabled={savingSettings}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setLockOnTray(next);
+                  void persistGeneralSettings(
+                    { lock_on_minimize_to_tray: next },
+                    next
+                      ? "Vault will now lock when minimized to System Tray"
+                      : "Vault will stay unlocked when minimized to System Tray",
+                  );
+                }}
+                className="h-4 w-4 accent-cyan-500 cursor-pointer"
+              />
+            </label>
+
+            <label className="col-span-2 flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/70 px-3.5 py-2.5 cursor-pointer">
+              <span className="text-zinc-300">
+                Record encrypted local Security & Access Log (unlocks, failed attempts, backups, re-prompts)
+              </span>
+              <input
+                type="checkbox"
+                checked={accessLogEnabled}
+                disabled={savingSettings}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAccessLogEnabled(next);
+                  void persistGeneralSettings(
+                    { access_log_enabled: next },
+                    next ? "Encrypted local Access Log enabled" : "Encrypted local Access Log paused",
+                  );
+                }}
                 className="h-4 w-4 accent-cyan-500 cursor-pointer"
               />
             </label>
@@ -1055,14 +1286,23 @@ export function SettingsView({
             <span className="text-[11px] text-zinc-500">
               Windows Session Lock (`Win + L`), sleep/hibernate, and user switch ALWAYS auto-lock immediately.
             </span>
-            <button
-              type="button"
-              disabled={savingSettings}
-              onClick={() => void handleSaveGeneralSettings()}
-              className="rounded-lg bg-zinc-800 border border-zinc-700 px-3.5 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700 cursor-pointer"
-            >
-              {savingSettings ? "Saving…" : "Save Preferences"}
-            </button>
+            <div className="flex items-center gap-2.5">
+              {hasUnsavedGeneralSettings && (
+                <span className="text-[11px] font-medium text-amber-300">Unsaved changes</span>
+              )}
+              <button
+                type="button"
+                disabled={savingSettings}
+                onClick={() => void handleSaveGeneralSettings()}
+                className={`rounded-lg border px-3.5 py-1.5 text-xs font-medium cursor-pointer ${
+                  hasUnsavedGeneralSettings
+                    ? "bg-cyan-500 border-cyan-400 text-zinc-950 font-semibold hover:bg-cyan-400"
+                    : "bg-zinc-800 border-zinc-700 text-zinc-100 hover:bg-zinc-700"
+                }`}
+              >
+                {savingSettings ? "Saving…" : "Save Preferences"}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -1177,6 +1417,98 @@ export function SettingsView({
             </div>
           </div>
 
+          {/* Post-Import CSV Result Banner */}
+          {csvImportBanner && (
+            <div
+              className={`rounded-xl border p-3.5 text-xs space-y-2 ${
+                csvImportBanner.shredRequested && !csvImportBanner.csvDeleted
+                  ? "border-amber-500/50 bg-amber-500/10 text-amber-100"
+                  : "border-emerald-500/40 bg-emerald-500/10 text-emerald-100"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  {csvImportBanner.shredRequested && !csvImportBanner.csvDeleted ? (
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                  )}
+                  <div className="space-y-1">
+                    {!csvImportBanner.shredRequested ? (
+                      <p>
+                        Imported <strong>{csvImportBanner.importedCount}</strong> credentials
+                        {csvImportBanner.detailsSuffix ?? ""} and encrypted them to your vault. The
+                        original{" "}
+                        <code className="font-mono text-emerald-200">
+                          {csvImportBanner.sourceFilename}
+                        </code>{" "}
+                        file was left untouched on disk.
+                      </p>
+                    ) : csvImportBanner.csvDeleted ? (
+                      <>
+                        <p>
+                          Imported <strong>{csvImportBanner.importedCount}</strong> credentials
+                          {csvImportBanner.detailsSuffix ?? ""}, encrypted to vault, and permanently
+                          shredded and deleted{" "}
+                          <code className="font-mono text-emerald-200">
+                            {csvImportBanner.sourceFilename}
+                          </code>
+                          .
+                        </p>
+                        <p className="text-[11px] text-emerald-200/80">
+                          Tip: If this CSV was saved inside a OneDrive-synced folder (such as
+                          Desktop or Documents), remember to also empty OneDrive&apos;s cloud
+                          recycle bin.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p>
+                          Imported <strong>{csvImportBanner.importedCount}</strong> credentials
+                          {csvImportBanner.detailsSuffix ?? ""} and encrypted them to your vault,
+                          but{" "}
+                          <code className="font-mono text-amber-200">
+                            {csvImportBanner.sourceFilename}
+                          </code>{" "}
+                          could not be deleted.
+                        </p>
+                        {csvImportBanner.deleteError && (
+                          <p className="text-[11px] text-amber-200/90">
+                            Reason: {csvImportBanner.deleteError}
+                          </p>
+                        )}
+                        {csvImportBanner.canRetryDelete && (
+                          <div className="pt-1 flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={retryingShred}
+                              onClick={() => void handleRetryShredCsv()}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {retryingShred ? "Shredding CSV…" : "Retry Delete CSV Now"}
+                            </button>
+                            <span className="text-[11px] text-amber-200/80">
+                              Close Excel, Notepad, or any app holding the file open, then retry.
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCsvImportBanner(null)}
+                  title="Dismiss notice"
+                  className="rounded p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-4">
             <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 space-y-2.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
@@ -1264,7 +1596,7 @@ export function SettingsView({
         </section>
 
         <footer className="rounded-xl border border-zinc-800/80 bg-zinc-900/30 px-4 py-3 flex items-center justify-between text-xs text-zinc-500">
-          <span>IronVault v1.1.0 — Personal Offline Password Manager</span>
+          <span>IronVault v1.2.0 — Personal Offline Password Manager</span>
           <span>
             Made by <strong className="font-medium text-zinc-300">Muhammad Aneeq Khan</strong>
           </span>
@@ -1582,6 +1914,21 @@ export function SettingsView({
                 />
               )}
             </div>
+            {backupBusy && backupProgress && (
+              <div className="space-y-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-emerald-200 truncate">{backupProgress.detail}</span>
+                  <span className="font-mono text-emerald-300">{backupProgress.percent}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-200"
+                    style={{ width: `${Math.max(4, backupProgress.percent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -1605,7 +1952,7 @@ export function SettingsView({
                 }
                 className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
               >
-                {backupBusy ? "Packaging & Encrypting…" : "Choose Location & Backup"}
+                {backupBusy ? "Streaming & Encrypting…" : "Choose Location & Backup"}
               </button>
             </div>
           </form>
@@ -1638,6 +1985,21 @@ export function SettingsView({
               autoFocus
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
             />
+            {restoreBusy && backupProgress && (
+              <div className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-amber-200 truncate">{backupProgress.detail}</span>
+                  <span className="font-mono text-amber-300">{backupProgress.percent}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="h-full bg-amber-400 transition-all duration-200"
+                    style={{ width: `${Math.max(4, backupProgress.percent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -1759,6 +2121,31 @@ export function SettingsView({
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
                 />
               </div>
+
+              {/* Opt-In Plaintext CSV Shredding Checkbox (Unchecked by default) */}
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3 space-y-2">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={chromeShredCsv}
+                    onChange={(e) => setChromeShredCsv(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-900 accent-amber-500 cursor-pointer"
+                  />
+                  <span className="text-xs text-zinc-200 leading-snug">
+                    Permanently shred and delete the original CSV file after successful import
+                  </span>
+                </label>
+                {chromeShredCsv && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      The original plaintext <code className="font-mono">.csv</code> file will be
+                      permanently overwritten and deleted (bypassing the Windows Recycle Bin) once
+                      your vault is encrypted and saved.
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-1">
@@ -1767,6 +2154,7 @@ export function SettingsView({
                 onClick={() => {
                   setChromeCsvPath(null);
                   setChromePreview(null);
+                  setChromeShredCsv(false);
                 }}
                 className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
               >
@@ -1779,6 +2167,79 @@ export function SettingsView({
                 className="rounded-lg bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
               >
                 {chromeBusy ? "Importing…" : `Import ${chromePreview.valid_rows} Row(s)`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bitwarden / KeePass CSV Pre-Import Confirmation Modal */}
+      {genericCsvModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-cyan-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Upload className="h-4 w-4 text-cyan-400" />
+              Confirm {genericCsvModal.label} Import
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">Selected File:</span>
+                <span className="font-mono text-zinc-200 truncate">{genericCsvModal.filename}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">Credentials Found:</span>
+                <span className="font-mono font-bold text-emerald-300">
+                  {genericCsvModal.itemCount}
+                </span>
+              </div>
+            </div>
+
+            {/* Opt-In Plaintext CSV Shredding Checkbox (Unchecked by default) */}
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3 space-y-2">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={genericShredCsv}
+                  onChange={(e) => setGenericShredCsv(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-900 accent-amber-500 cursor-pointer"
+                />
+                <span className="text-xs text-zinc-200 leading-snug">
+                  Permanently shred and delete the original CSV file after successful import
+                </span>
+              </label>
+              {genericShredCsv && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    The original plaintext <code className="font-mono">.csv</code> file will be
+                    permanently overwritten and deleted (bypassing the Windows Recycle Bin) once
+                    your vault is encrypted and saved.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setGenericCsvModal(null);
+                  setGenericShredCsv(false);
+                }}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={genericCsvBusy || genericCsvModal.itemCount === 0}
+                onClick={() => void handleCommitGenericCsv()}
+                className="rounded-lg bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
+              >
+                {genericCsvBusy
+                  ? "Importing…"
+                  : `Import ${genericCsvModal.itemCount} Credential(s)`}
               </button>
             </div>
           </div>

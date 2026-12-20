@@ -89,6 +89,8 @@ function makeBlankItem(type: ItemData["type"], folderId: string | null): VaultIt
         password_updated_at: now,
         auto_type_sequence: null,
         auto_type_window_patterns: [],
+        auto_type_rules: [],
+        auto_type_obfuscate: false,
       };
       break;
     case "card":
@@ -101,6 +103,7 @@ function makeBlankItem(type: ItemData["type"], folderId: string | null): VaultIt
         cvv: "",
         pin: "",
         brand: "",
+        custom_fields: [],
         notes: "",
       };
       break;
@@ -114,6 +117,7 @@ function makeBlankItem(type: ItemData["type"], folderId: string | null): VaultIt
         identifier: "",
         secret_value: "",
         passphrase: "",
+        custom_fields: [],
         notes: "",
       };
       break;
@@ -299,6 +303,33 @@ export default function App() {
       setQueuedAutotypeTarget(null);
     }
   }, [status?.state, hasQueuedAutotype, queuedAutotypeTarget]);
+
+  // Report explicit in-app user interaction (throttled) so Rust enforces true IronVault inactivity auto-lock
+  useEffect(() => {
+    if (!status || status.state === "locked") return;
+    let lastSent = Date.now();
+    const record = () => {
+      const now = Date.now();
+      if (now - lastSent < 4000) return;
+      lastSent = now;
+      void api.recordVaultActivity().catch(() => {});
+    };
+    const onMouseMove = () => {
+      if (document.hasFocus()) {
+        record();
+      }
+    };
+    window.addEventListener("pointerdown", record, true);
+    window.addEventListener("keydown", record, true);
+    window.addEventListener("wheel", record, { capture: true, passive: true });
+    window.addEventListener("mousemove", onMouseMove, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", record, true);
+      window.removeEventListener("keydown", record, true);
+      window.removeEventListener("wheel", record, true);
+      window.removeEventListener("mousemove", onMouseMove, true);
+    };
+  }, [status?.state]);
 
   // Global in-app keyboard shortcuts are handled below once filteredItems & selectedItem are computed.
 
@@ -851,7 +882,7 @@ export default function App() {
                   label="Settings"
                 />
                 <div className="pt-2.5 px-2 text-[10px] leading-relaxed text-zinc-500">
-                  <div className="font-medium text-zinc-400">IronVault v1.1.0</div>
+                  <div className="font-medium text-zinc-400">IronVault v1.2.0</div>
                   <div>Made by Muhammad Aneeq Khan</div>
                 </div>
               </div>
@@ -885,6 +916,7 @@ export default function App() {
                       setSelectedId(itemId);
                       setNav({ kind: "all" });
                     }}
+                    onToast={showToast}
                   />
                 )}
                 {nav.kind === "settings" && (
@@ -1078,6 +1110,7 @@ export default function App() {
                   <ItemInspector
                     item={selectedItem}
                     folders={folders}
+                    sessionToken={status.media_session_token}
                     startInEdit={!!draftNewItem}
                     onSave={handleSaveItem}
                     onCancelNew={() => setDraftNewItem(null)}

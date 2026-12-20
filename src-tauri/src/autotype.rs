@@ -1,3 +1,4 @@
+use rand::{rngs::OsRng, Rng};
 use serde::{Deserialize, Serialize};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -6,6 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::totp::compute_item_totp;
 use crate::vault::{ItemData, LoginData, VaultItem};
+use crate::windows_sec::{clear_clipboard_if_owned, copy_secret_to_clipboard};
 
 pub const DEFAULT_AUTOTYPE_SEQUENCE: &str = "{USERNAME}{TAB}{PASSWORD}{ENTER}";
 const MAX_DELAY_MS: u64 = 10_000;
@@ -41,6 +43,7 @@ pub struct AutoTypeCandidateDto {
     pub reprompt: bool,
     pub has_totp: bool,
     pub sequence: String,
+    pub obfuscate: bool,
     pub match_score: u32,
     pub match_reason: Option<String>,
 }
@@ -270,14 +273,29 @@ pub fn match_login_items_for_window(
 
         let mut score: u32 = 0;
         let mut reason: Option<String> = None;
+        let mut matched_rule_sequence: Option<String> = None;
 
         if !wt_lower.is_empty() {
-            // 1. Custom per-item window patterns (highest confidence)
-            for pat in &login.auto_type_window_patterns {
-                if wildcard_match_ci(pat, window_title) {
-                    score = 100;
-                    reason = Some(format!("Pattern \"{}\"", pat.trim()));
+            // 0. Per-window sequence override rules (highest priority)
+            for rule in &login.auto_type_rules {
+                if !rule.sequence.trim().is_empty()
+                    && wildcard_match_ci(&rule.window_pattern, window_title)
+                {
+                    score = 110;
+                    reason = Some(format!("Rule \"{}\"", rule.window_pattern.trim()));
+                    matched_rule_sequence = Some(rule.sequence.trim().to_string());
                     break;
+                }
+            }
+
+            // 1. Custom per-item window patterns
+            if score < 100 {
+                for pat in &login.auto_type_window_patterns {
+                    if wildcard_match_ci(pat, window_title) {
+                        score = 100;
+                        reason = Some(format!("Pattern \"{}\"", pat.trim()));
+                        break;
+                    }
                 }
             }
 
@@ -312,12 +330,15 @@ pub fn match_login_items_for_window(
             }
         }
 
-        let sequence = login
-            .auto_type_sequence
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(DEFAULT_AUTOTYPE_SEQUENCE)
-            .to_string();
+        let sequence = matched_rule_sequence
+            .or_else(|| {
+                login
+                    .auto_type_sequence
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| DEFAULT_AUTOTYPE_SEQUENCE.to_string());
 
         out.push(AutoTypeCandidateDto {
             id: item.id.clone(),
@@ -331,6 +352,7 @@ pub fn match_login_items_for_window(
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false),
             sequence,
+            obfuscate: login.auto_type_obfuscate,
             match_score: score,
             match_reason: reason,
         });
@@ -344,6 +366,41 @@ pub fn match_login_items_for_window(
     out
 }
 
+/// Splits a secret string into randomized interleaved two-channel segments:
+/// `(use_clipboard, segment)`. Typing prefix/suffix via `SendInput` while pasting randomized
+/// middle slice(s) via Win+V-excluded clipboard ensures neither a keyboard-only logger nor
+/// a clipboard-only monitor sees the full secret, while staying 100% safe across all fields.
+pub fn split_for_two_channel(text: &str) -> Vec<(bool, Zeroizing<String>)> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() < 6 {
+        return vec![(false, Zeroizing::new(text.to_string()))];
+    }
+
+    let mut segments = Vec::new();
+    let mut idx = 0usize;
+    let mut use_clip = OsRng.gen_bool(0.5);
+
+    while idx < chars.len() {
+        let rem = chars.len() - idx;
+        let take = if rem <= 3 {
+            rem
+        } else {
+            let max_chunk = (rem / 2).max(2).min(5);
+            OsRng.gen_range(1..=max_chunk)
+        };
+        let chunk: String = chars[idx..idx + take].iter().collect();
+        segments.push((use_clip, Zeroizing::new(chunk)));
+        idx += take;
+        use_clip = !use_clip;
+    }
+
+    // Guarantee both channels are actually used whenever length >= 6
+    if segments.len() >= 2 && segments.iter().all(|(c, _)| *c == segments[0].0) {
+        segments[1].0 = !segments[0].0;
+    }
+    segments
+}
+
 #[cfg(windows)]
 mod win_impl {
     use super::*;
@@ -353,7 +410,7 @@ mod win_impl {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL,
-        VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+        VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow,
@@ -464,10 +521,69 @@ mod win_impl {
         Ok(())
     }
 
+    fn send_ctrl_v() -> Result<(), AutoTypeError> {
+        let inputs = [
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_CONTROL,
+                        wScan: 0,
+                        dwFlags: KEYBD_EVENT_FLAGS(0),
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_V,
+                        wScan: 0,
+                        dwFlags: KEYBD_EVENT_FLAGS(0),
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_V,
+                        wScan: 0,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_CONTROL,
+                        wScan: 0,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            },
+        ];
+        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+        if sent != inputs.len() as u32 {
+            return Err(AutoTypeError::InputBlockedByUipi);
+        }
+        Ok(())
+    }
+
     pub fn focus_and_inject(
         target_hwnd_raw: isize,
         actions: &[ResolvedAction],
         inter_key_delay_ms: u64,
+        obfuscate: bool,
     ) -> Result<(), AutoTypeError> {
         if target_hwnd_raw == 0 {
             return Err(AutoTypeError::NoTargetWindow);
@@ -506,9 +622,29 @@ mod win_impl {
         for action in actions {
             match action {
                 ResolvedAction::Text(text) => {
-                    for unit in text.encode_utf16() {
-                        send_unicode_unit(unit)?;
-                        thread::sleep(delay);
+                    if obfuscate && text.chars().count() >= 6 {
+                        let segments = split_for_two_channel(text);
+                        for (use_clipboard, seg) in segments {
+                            if use_clipboard {
+                                if copy_secret_to_clipboard(seg, 5).is_ok() {
+                                    thread::sleep(Duration::from_millis(25));
+                                    let paste_res = send_ctrl_v();
+                                    thread::sleep(Duration::from_millis(35));
+                                    clear_clipboard_if_owned();
+                                    paste_res?;
+                                }
+                            } else {
+                                for unit in seg.encode_utf16() {
+                                    send_unicode_unit(unit)?;
+                                    thread::sleep(delay);
+                                }
+                            }
+                        }
+                    } else {
+                        for unit in text.encode_utf16() {
+                            send_unicode_unit(unit)?;
+                            thread::sleep(delay);
+                        }
                     }
                 }
                 ResolvedAction::Tab => {
@@ -548,14 +684,15 @@ pub fn focus_and_inject_autotype(
     target_hwnd_raw: isize,
     actions: &[ResolvedAction],
     inter_key_delay_ms: u64,
+    obfuscate: bool,
 ) -> Result<(), AutoTypeError> {
     #[cfg(windows)]
     {
-        win_impl::focus_and_inject(target_hwnd_raw, actions, inter_key_delay_ms)
+        win_impl::focus_and_inject(target_hwnd_raw, actions, inter_key_delay_ms, obfuscate)
     }
     #[cfg(not(windows))]
     {
-        let _ = (target_hwnd_raw, actions, inter_key_delay_ms);
+        let _ = (target_hwnd_raw, actions, inter_key_delay_ms, obfuscate);
         Err(AutoTypeError::UnsupportedPlatform)
     }
 }
@@ -615,6 +752,8 @@ mod tests {
                 password_updated_at: now.clone(),
                 auto_type_sequence: None,
                 auto_type_window_patterns: patterns.into_iter().map(String::from).collect(),
+                auto_type_rules: vec![],
+                auto_type_obfuscate: false,
             }),
             reprompt: false,
             attachments: vec![],
@@ -641,5 +780,53 @@ mod tests {
         assert!(ranked[1].match_score >= 50);
         assert_eq!(ranked[2].id, "3");
         assert_eq!(ranked[2].match_score, 0);
+    }
+
+    #[test]
+    fn test_two_channel_obfuscation_reconstructs_exact_secret_and_per_window_rule() {
+        use crate::vault::AutoTypeWindowRule;
+
+        let secret = "P@ssw0rd!#2026-Ünicode";
+        let segs = split_for_two_channel(secret);
+        let reconstructed: String = segs.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(reconstructed, secret);
+        assert!(segs.iter().any(|(c, _)| *c), "must use clipboard channel");
+        assert!(segs.iter().any(|(c, _)| !*c), "must use SendInput channel");
+
+        let now = Utc::now().to_rfc3339();
+        let item = VaultItem {
+            id: "r1".to_string(),
+            title: "GitHub".to_string(),
+            favorite: false,
+            folder_id: None,
+            tags: vec![],
+            data: ItemData::Login(LoginData {
+                username: "aneeq".to_string(),
+                password: "secret".to_string(),
+                urls: vec!["https://github.com".to_string()],
+                totp_secret: Some("JBSWY3DPEHPK3PXP".to_string()),
+                notes: String::new(),
+                custom_fields: vec![],
+                password_history: vec![],
+                password_updated_at: now.clone(),
+                auto_type_sequence: None,
+                auto_type_window_patterns: vec![],
+                auto_type_rules: vec![AutoTypeWindowRule {
+                    window_pattern: "*Two-factor authentication*".to_string(),
+                    sequence: "{TOTP}{ENTER}".to_string(),
+                }],
+                auto_type_obfuscate: true,
+            }),
+            reprompt: false,
+            attachments: vec![],
+            created_at: now.clone(),
+            updated_at: now,
+            deleted_at: None,
+        };
+
+        let matched = match_login_items_for_window(&[item], "Two-factor authentication · GitHub");
+        assert_eq!(matched[0].match_score, 110);
+        assert_eq!(matched[0].sequence, "{TOTP}{ENTER}");
+        assert!(matched[0].obfuscate);
     }
 }

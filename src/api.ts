@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
+  AccessLogEntry,
   AuthenticatorEntryDto,
   AutoTypeCandidateDto,
   BackupCreateSummary,
@@ -10,9 +11,11 @@ import type {
   DuplicateMode,
   Folder,
   GeneratedSecret,
+  GenericImportResult,
   HelloStatusDto,
   MediaImportSummary,
   MediaItem,
+  OfflineHibpReport,
   PassphraseGenOptions,
   PasswordGenOptions,
   TotpCodeInfo,
@@ -33,6 +36,14 @@ export function getMediaUrl(
   return convertFileSrc(`${sessionToken}.${variant}.${mediaId}`, "ivmedia");
 }
 
+export function getAttachmentPreviewUrl(
+  sessionToken: string,
+  itemId: string,
+  attachmentId: string,
+): string {
+  return convertFileSrc(`${sessionToken}.att.${itemId}~${attachmentId}`, "ivmedia");
+}
+
 export const api = {
   getVaultStatus: () => invoke<VaultStatusDto>("get_vault_status"),
   setVaultPath: (path: string) => invoke<VaultStatusDto>("set_vault_path", { path }),
@@ -45,6 +56,7 @@ export const api = {
   verifyUnlockTotp: (code: string) =>
     invoke<UnlockStepResult>("verify_unlock_totp", { code }),
   lockVault: () => invoke<void>("lock_vault"),
+  recordVaultActivity: () => invoke<void>("record_vault_activity"),
 
   beginTotpSetup: (masterPassword: string) =>
     invoke<TotpSetupInitDto>("begin_totp_setup", { masterPassword }),
@@ -118,10 +130,20 @@ export const api = {
       extensions: extensions ?? null,
     }),
 
+  previewGenericCsvImport: (
+    format: "bitwarden_csv" | "keepass_csv",
+    filePath: string,
+  ) => invoke<number>("preview_generic_csv_import", { format, filePath }),
   importFromFile: (
     format: "bitwarden_json" | "bitwarden_csv" | "keepass_csv",
     filePath: string,
-  ) => invoke<number>("import_from_file", { format, filePath }),
+    shredSourceCsv = false,
+  ) =>
+    invoke<GenericImportResult>("import_from_file", {
+      format,
+      filePath,
+      shredSourceCsv,
+    }),
   exportVaultBackup: (
     masterPassword: string,
     totpCode: string | null,
@@ -222,6 +244,8 @@ export const api = {
     invoke<void>("export_item_attachment", { itemId, attachmentId, destPath }),
   deleteItemAttachment: (itemId: string, attachmentId: string) =>
     invoke<VaultItem>("delete_item_attachment", { itemId, attachmentId }),
+  previewTextAttachment: (itemId: string, attachmentId: string) =>
+    invoke<string>("preview_text_attachment", { itemId, attachmentId }),
 
   // --- Feature 3: Live TOTP Authenticator Dashboard ---
   getAuthenticatorEntries: () =>
@@ -233,10 +257,18 @@ export const api = {
       windowTitle: windowTitle ?? null,
     }),
   clearPendingAutotype: () => invoke<void>("clear_pending_autotype"),
-  executeAutoType: (itemId: string, targetHwnd?: number | null) =>
-    invoke<void>("execute_auto_type", { itemId, targetHwnd: targetHwnd ?? null }),
+  executeAutoType: (
+    itemId: string,
+    targetHwnd?: number | null,
+    sequenceOverride?: string | null,
+  ) =>
+    invoke<void>("execute_auto_type", {
+      itemId,
+      targetHwnd: targetHwnd ?? null,
+      sequenceOverride: sequenceOverride ?? null,
+    }),
 
-  // --- Feature 5: Full .ivbackup Bundle & Chrome/Edge CSV Importer ---
+  // --- Feature 5: Full .ivbackup Bundle, Access Log, Offline HIBP & Chrome/Edge CSV ---
   createFullBackup: (
     masterPassword: string,
     totpCode: string | null,
@@ -254,16 +286,24 @@ export const api = {
       backupPath,
       backupPassphrase,
     }),
+  getAccessLog: () => invoke<AccessLogEntry[]>("get_access_log"),
+  clearAccessLog: () => invoke<void>("clear_access_log"),
+  checkOfflineHibp: (hibpPath: string) =>
+    invoke<OfflineHibpReport>("check_offline_hibp", { hibpPath }),
   previewChromeEdgeCsv: (filePath: string) =>
     invoke<ChromeCsvPreview>("preview_chrome_edge_csv", { filePath }),
   commitChromeEdgeCsv: (
     filePath: string,
     duplicateMode: DuplicateMode,
     targetFolderName: string | null,
+    shredSourceCsv = false,
   ) =>
     invoke<ChromeCsvCommitResult>("commit_chrome_edge_csv", {
       filePath,
       duplicateMode,
       targetFolderName,
+      shredSourceCsv,
     }),
+  retryShredCsv: (filePath: string) =>
+    invoke<void>("retry_shred_csv", { filePath }),
 };

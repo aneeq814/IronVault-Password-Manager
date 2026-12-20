@@ -65,9 +65,9 @@ export function AutoTypePickerModal({
     const run = async () => {
       setBusy(true);
       try {
-        await api.executeAutoType(cand.id, target?.hwnd ?? null);
+        await api.executeAutoType(cand.id, target?.hwnd ?? null, cand.sequence);
         onClose();
-        onToast(`Auto-Typed "${cand.title}"`);
+        onToast(`Auto-Typed "${cand.title}"${cand.obfuscate ? " (2-channel obfuscated)" : ""}`);
       } catch (e) {
         onToast(String(e), "error");
       } finally {
@@ -208,6 +208,11 @@ export function AutoTypePickerModal({
                             className="h-3 w-3 shrink-0 text-cyan-400"
                             aria-label="TOTP Enabled"
                           />
+                        )}
+                        {cand.obfuscate && (
+                          <span className="rounded bg-indigo-500/15 border border-indigo-500/30 px-1.5 py-0.5 text-[9px] font-medium text-indigo-300">
+                            2-Ch
+                          </span>
                         )}
                       </div>
                       <div className="truncate font-mono text-[11px] text-zinc-500">

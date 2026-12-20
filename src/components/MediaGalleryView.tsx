@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   AlertTriangle,
@@ -25,7 +26,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { api, getMediaUrl } from "../api";
-import type { Folder, MediaItem } from "../types";
+import type { Folder, MediaItem, ProgressEventDto } from "../types";
 
 type MediaFilter = "all" | "image" | "video" | "favorites" | "trash";
 type MediaSort = "newest" | "oldest" | "name" | "size";
@@ -242,7 +243,17 @@ export function MediaGalleryView({
   const [search, setSearch] = useState("");
   const [deleteOriginals, setDeleteOriginals] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<ProgressEventDto | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  useEffect(() => {
+    const p = listen<ProgressEventDto>("media-import-progress", (e) => {
+      setImportProgress(e.payload);
+    });
+    return () => {
+      void p.then((fn) => fn());
+    };
+  }, []);
 
   // Lightbox state
   const [lightboxId, setLightboxId] = useState<string | null>(null);
@@ -419,6 +430,7 @@ export function MediaGalleryView({
         onToast(String(e), "error");
       } finally {
         setImporting(false);
+        setImportProgress(null);
       }
     },
     [importing, folderFilter, deleteOriginals, onRefreshAll, onToast, filter],
@@ -666,6 +678,22 @@ export function MediaGalleryView({
             </button>
           </div>
         </div>
+
+        {/* Live Bulk Media Import Progress Bar */}
+        {importing && importProgress && (
+          <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-cyan-200 font-medium">{importProgress.detail}</span>
+              <span className="font-mono text-cyan-300">{importProgress.percent}%</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full bg-cyan-400 transition-all duration-200"
+                style={{ width: `${Math.max(4, importProgress.percent)}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Filter Tabs + Folder + Search + Sort */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
