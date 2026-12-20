@@ -1,5 +1,9 @@
 # IronVault Password Manager
 
+[![CI](https://github.com/aneeq814/IronVault-Password-Manager/actions/workflows/ci.yml/badge.svg)](https://github.com/aneeq814/IronVault-Password-Manager/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
+[![100% Offline](https://img.shields.io/badge/Network-100%25_Offline-emerald.svg)](SECURITY.md)
+
 A hardened, 100% offline desktop password manager for Windows built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, and **Tailwind CSS**.
 
 ## Download
@@ -9,6 +13,13 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 - **Windows 10/11 (64-bit) Installer:** [IronVault_1.2.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe) (2.01 MB)
 - **All Releases:** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases)
 - **SHA-256:** `15f3d6f1bdda2d7b9e500fc9495972e714fae8d912d55843b569da03a364d7c6`
+
+> **Windows SmartScreen Notice:** Because this open-source installer is not yet digitally signed with a commercial Authenticode certificate, Windows may show a blue *"Windows protected your PC"* popup on first run. Verify the SHA-256 checksum above (or build directly from source below), then click **More info → Run anyway** to install.
+
+### Quick Start
+1. Install and launch **IronVault**, then create your local encrypted vault with a strong **Master Password** (12+ characters).
+2. Add items via **New** (Logins, Cards, Identities, Secure Notes, Recovery/SSH Keys), scan 2FA QR codes in the **Authenticator** tab, or import existing passwords in **Settings → Import**.
+3. Create regular encrypted backups via **Settings → Create Full Encrypted Backup (`.ivbackup`)**.
 
 ## Key Features
 
@@ -87,11 +98,22 @@ npm run tauri build
 │   │   ├── windows_sec.rs# Screen shield, idle/session lock, single-instance, clipboard security
 │   │   ├── generator.rs  # Password & passphrase generator
 │   │   ├── totp.rs       # TOTP generation & QR provisioning
-│   │   ├── audit.rs      # Password health auditing
+│   │   ├── qr_scan.rs    # Offline screen/clipboard/image QR scanner & Google migration decoder
+│   │   ├── audit.rs      # Password health auditing & offline HIBP SHA-1 check
 │   │   └── import_export.rs
 │   └── tauri.conf.json
 └── package.json
 ```
+
+## Security & Disclaimer
+
+- **100% Offline Verification:** IronVault compiles with zero HTTP client crates and zero external network calls. You can disconnect your internet or block `ironvault.exe` in Windows Defender Firewall and every feature continues working identically.
+- **No Password Recovery:** IronVault is strictly local and zero-knowledge. If you forget your Master Password (or lose a configured Keyfile), your vault cannot be recovered — always keep regular `.ivbackup` copies.
+- **Audit Status:** IronVault is an independent open-source project and has not undergone a formal third-party cryptographic audit. See [SECURITY.md](SECURITY.md) for security details and vulnerability reporting.
+
+## License
+
+Released under the [MIT License](LICENSE).
 
 ## Author
 
