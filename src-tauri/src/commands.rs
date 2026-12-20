@@ -21,11 +21,17 @@ use crate::import_export::{
     export_encrypted_vault_backup, export_password_protected_json, parse_bitwarden_csv,
     parse_bitwarden_json, parse_keepass_csv,
 };
+use crate::media::{
+    delete_media_blobs, detect_media_type, encrypt_bytes_to_variant, encrypt_file_to_blob,
+    export_blob_to_file, MediaVariant, DEFAULT_MEDIA_CHUNK_SIZE,
+};
 use crate::totp::{compute_item_totp, TotpCodeInfo};
-use crate::vault::{Folder, VaultItem, VaultSettings};
+use crate::vault::{Folder, MediaItem, VaultItem, VaultSettings};
 use crate::windows_sec::{
     clear_clipboard_if_owned, copy_secret_to_clipboard, set_window_screen_shield,
 };
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
 
 pub struct AppState {
     pub vault: Arc<Mutex<VaultManager>>,
@@ -533,4 +539,262 @@ pub fn export_protected_json(
     let payload = mgr.get_payload_ref().map_err(|e| e.to_string())?;
     export_password_protected_json(payload, exp_pw, &PathBuf::from(dest_path))
         .map_err(|e| e.to_string())
+}
+
+// --- Encrypted Photos & Videos Vault Commands ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaImportSummary {
+    pub imported: Vec<MediaItem>,
+    pub failed: Vec<String>,
+    pub originals_deleted: usize,
+    pub delete_errors: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn pick_open_media_files(app: AppHandle) -> Result<Vec<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Import Photos & Videos into IronVault")
+        .add_filter(
+            "Photos & Videos",
+            &[
+                "jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "mp4", "m4v", "webm", "mov",
+                "mkv", "ogv", "ogg",
+            ],
+        )
+        .add_filter("Photos", &["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif"])
+        .add_filter("Videos", &["mp4", "m4v", "webm", "mov", "mkv", "ogv", "ogg"])
+        .pick_files(move |file_paths| {
+            let res: Vec<String> = file_paths
+                .unwrap_or_default()
+                .into_iter()
+                .map(|fp| fp.to_string())
+                .collect();
+            let _ = tx.send(res);
+        });
+    rx.recv().map_err(|_| "File dialog cancelled".to_string())
+}
+
+#[tauri::command]
+pub fn get_media_items(state: State<'_, AppState>) -> Result<Vec<MediaItem>, String> {
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.get_media_items().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn import_media_files(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    folder_id: Option<String>,
+    delete_originals: bool,
+) -> Result<MediaImportSummary, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut summary = MediaImportSummary {
+            imported: Vec::new(),
+            failed: Vec::new(),
+            originals_deleted: 0,
+            delete_errors: Vec::new(),
+        };
+
+        for raw_path in paths {
+            let src_path = PathBuf::from(&raw_path);
+            let file_name = src_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("media")
+                .to_string();
+
+            let (kind, mime_type) = match detect_media_type(&src_path) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    summary.failed.push(format!("{}: {}", file_name, e));
+                    continue;
+                }
+            };
+
+            // Lock briefly to verify unlocked session & clone VaultKey + media_dir
+            let (media_dir, vault_key) = {
+                let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+                match mgr.media_crypto_context() {
+                    Ok(ctx) => ctx,
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
+
+            let media_id = uuid::Uuid::new_v4().to_string();
+
+            // Stream-encrypt file in 1 MiB AES-256-GCM chunks WITHOUT holding VaultManager lock
+            let size_bytes = match encrypt_file_to_blob(
+                &src_path,
+                &media_dir,
+                &media_id,
+                &vault_key,
+                DEFAULT_MEDIA_CHUNK_SIZE,
+            ) {
+                Ok(sz) => sz,
+                Err(e) => {
+                    summary.failed.push(format!("{}: {}", file_name, e));
+                    continue;
+                }
+            };
+
+            let title = src_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&file_name)
+                .to_string();
+            let now = Utc::now().to_rfc3339();
+            let item = MediaItem {
+                id: media_id.clone(),
+                title,
+                original_filename: file_name.clone(),
+                mime_type: mime_type.to_string(),
+                kind,
+                size_bytes,
+                width: None,
+                height: None,
+                duration_ms: None,
+                favorite: false,
+                folder_id: folder_id.clone(),
+                tags: Vec::new(),
+                notes: String::new(),
+                has_thumbnail: false,
+                created_at: now.clone(),
+                updated_at: now,
+                deleted_at: None,
+            };
+
+            // Re-lock and persist encrypted metadata into personal.vault
+            let save_res = {
+                let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.add_media_item_metadata(item)
+            };
+
+            match save_res {
+                Ok(saved_item) => {
+                    // Only remove original file AFTER both encrypted blob and vault metadata succeeded
+                    if delete_originals {
+                        match fs::remove_file(&src_path) {
+                            Ok(()) => summary.originals_deleted += 1,
+                            Err(e) => summary.delete_errors.push(format!(
+                                "Encrypted '{}' safely, but could not delete original: {}",
+                                file_name, e
+                            )),
+                        }
+                    }
+                    summary.imported.push(saved_item);
+                }
+                Err(e) => {
+                    // Clean up orphan encrypted blob if vault locked or persist failed
+                    delete_media_blobs(&media_dir, &media_id);
+                    summary.failed.push(format!("{}: {}", file_name, e));
+                }
+            }
+        }
+
+        Ok(summary)
+    })
+    .await
+    .map_err(|e| format!("Import task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn save_media_thumbnail(
+    state: State<'_, AppState>,
+    id: String,
+    jpeg_bytes: Vec<u8>,
+    width: Option<u32>,
+    height: Option<u32>,
+    duration_ms: Option<u64>,
+) -> Result<MediaItem, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (media_dir, vault_key) = {
+            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.media_crypto_context().map_err(|e| e.to_string())?
+        };
+        encrypt_bytes_to_variant(
+            &jpeg_bytes,
+            &media_dir,
+            &id,
+            MediaVariant::Thumb,
+            &vault_key,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.mark_media_thumbnail_saved(&id, width, height, duration_ms)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Thumbnail task failed: {}", e))?
+}
+
+#[tauri::command]
+pub fn update_media_item(
+    state: State<'_, AppState>,
+    id: String,
+    title: String,
+    folder_id: Option<String>,
+    tags: Vec<String>,
+    notes: String,
+    favorite: bool,
+) -> Result<MediaItem, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.update_media_item(&id, title, folder_id, tags, notes, favorite)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn toggle_media_favorite(state: State<'_, AppState>, id: String) -> Result<MediaItem, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.toggle_media_favorite(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn soft_delete_media_item(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.soft_delete_media_item(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn restore_media_item(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.restore_media_item(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn purge_media_item(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.purge_media_item(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn empty_media_trash(state: State<'_, AppState>) -> Result<usize, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.empty_media_trash().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_media_item(
+    state: State<'_, AppState>,
+    id: String,
+    dest_path: String,
+) -> Result<(), String> {
+    let vault_arc = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (media_dir, vault_key, _filename) = {
+            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.get_media_export_context(&id)
+                .map_err(|e| e.to_string())?
+        };
+        export_blob_to_file(&media_dir, &id, &vault_key, &PathBuf::from(dest_path))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Export task failed: {}", e))?
 }

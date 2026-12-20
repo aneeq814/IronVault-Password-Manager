@@ -8,6 +8,7 @@ import {
   FileText,
   Folder as FolderIcon,
   FolderPlus,
+  Images,
   KeyRound,
   Layers,
   Lock,
@@ -28,16 +29,24 @@ import { api } from "./api";
 import { GeneratorView } from "./components/GeneratorView";
 import { HealthAuditView } from "./components/HealthAuditView";
 import { ItemInspector } from "./components/ItemInspector";
+import { MediaGalleryView } from "./components/MediaGalleryView";
 import { SettingsView } from "./components/SettingsView";
 import { SetupWizard } from "./components/SetupWizard";
 import { UnlockScreen } from "./components/UnlockScreen";
-import type { Folder, ItemData, VaultItem, VaultStatusDto } from "./types";
+import type {
+  Folder,
+  ItemData,
+  MediaItem,
+  VaultItem,
+  VaultStatusDto,
+} from "./types";
 
 type NavSection =
   | { kind: "all" }
   | { kind: "favorites" }
   | { kind: "type"; itemType: ItemData["type"] }
   | { kind: "folder"; folderId: string }
+  | { kind: "media" }
   | { kind: "trash" }
   | { kind: "audit" }
   | { kind: "generator" }
@@ -109,6 +118,7 @@ function makeBlankItem(type: ItemData["type"], folderId: string | null): VaultIt
 export default function App() {
   const [status, setStatus] = useState<VaultStatusDto | null>(null);
   const [items, setItems] = useState<VaultItem[]>([]);
+  const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [nav, setNav] = useState<NavSection>({ kind: "all" });
   const [search, setSearch] = useState("");
@@ -134,6 +144,7 @@ export default function App() {
 
   const wipeUiSecrets = useCallback(() => {
     setItems([]);
+    setMediaItems([]);
     setFolders([]);
     setSelectedId(null);
     setDraftNewItem(null);
@@ -145,11 +156,13 @@ export default function App() {
     const st = await api.getVaultStatus();
     setStatus(st);
     if (st.state === "unlocked") {
-      const [loadedItems, loadedFolders] = await Promise.all([
+      const [loadedItems, loadedMedia, loadedFolders] = await Promise.all([
         api.getItems(),
+        api.getMediaItems(),
         api.getFolders(),
       ]);
       setItems(loadedItems);
+      setMediaItems(loadedMedia);
       setFolders(loadedFolders);
     } else {
       wipeUiSecrets();
@@ -177,7 +190,10 @@ export default function App() {
 
     const unlistenSummonPromise = listen("summon-search", () => {
       setNav((prev) =>
-        prev.kind === "audit" || prev.kind === "generator" || prev.kind === "settings"
+        prev.kind === "audit" ||
+        prev.kind === "generator" ||
+        prev.kind === "settings" ||
+        prev.kind === "media"
           ? { kind: "all" }
           : prev,
       );
@@ -200,7 +216,10 @@ export default function App() {
         e.preventDefault();
         if (status?.state === "unlocked") {
           setNav((prev) =>
-            prev.kind === "audit" || prev.kind === "generator" || prev.kind === "settings"
+            prev.kind === "audit" ||
+            prev.kind === "generator" ||
+            prev.kind === "settings" ||
+            prev.kind === "media"
               ? { kind: "all" }
               : prev,
           );
@@ -300,6 +319,11 @@ export default function App() {
     return items.find((i) => i.id === selectedId) ?? null;
   }, [draftNewItem, items, selectedId]);
 
+  const activeMediaCount = useMemo(
+    () => mediaItems.filter((m) => m.deleted_at === null).length,
+    [mediaItems],
+  );
+
   const handleSaveItem = async (item: VaultItem) => {
     const saved = await api.upsertItem(item);
     setDraftNewItem(null);
@@ -329,7 +353,10 @@ export default function App() {
 
   const screenShieldOn = status.settings?.screen_shield_enabled ?? true;
   const isVaultToolView =
-    nav.kind === "audit" || nav.kind === "generator" || nav.kind === "settings";
+    nav.kind === "media" ||
+    nav.kind === "audit" ||
+    nav.kind === "generator" ||
+    nav.kind === "settings";
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
@@ -480,6 +507,19 @@ export default function App() {
                 />
               </div>
 
+              <div className="mt-4 mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Media Vault
+              </div>
+              <div className="space-y-0.5">
+                <NavButton
+                  active={nav.kind === "media"}
+                  onClick={() => setNav({ kind: "media" })}
+                  icon={<Images className="h-4 w-4 text-pink-400" />}
+                  label="Photos & Videos"
+                  badge={activeMediaCount}
+                />
+              </div>
+
               <div className="mt-4 mb-1 flex items-center justify-between px-2">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                   Folders
@@ -584,6 +624,15 @@ export default function App() {
             {/* Pane 2 & 3: Either Full-Pane Tool View OR Searchable List + Inspector */}
             {isVaultToolView ? (
               <div className="flex-1 min-w-0">
+                {nav.kind === "media" && (
+                  <MediaGalleryView
+                    mediaItems={mediaItems}
+                    folders={folders}
+                    sessionToken={status.media_session_token}
+                    onRefreshAll={refreshAll}
+                    onToast={showToast}
+                  />
+                )}
                 {nav.kind === "generator" && (
                   <GeneratorView onCopy={handleProtectedCopy} />
                 )}

@@ -68,6 +68,35 @@ export interface Folder {
   name: string;
 }
 
+export type MediaKind = "image" | "video";
+
+export interface MediaItem {
+  id: string;
+  title: string;
+  original_filename: string;
+  mime_type: string;
+  kind: MediaKind;
+  size_bytes: number;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  favorite: boolean;
+  folder_id: string | null;
+  tags: string[];
+  notes: string;
+  has_thumbnail: boolean;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface MediaImportSummary {
+  imported: MediaItem[];
+  failed: string[];
+  originals_deleted: number;
+  delete_errors: string[];
+}
+
 export interface VaultSettings {
   idle_timeout_secs: number;
   clipboard_clear_secs: number;
@@ -85,6 +114,7 @@ export interface VaultStatusDto {
   rate_limit_wait_secs: number;
   settings: VaultSettings | null;
   remaining_recovery_codes: number | null;
+  media_session_token: string | null;
 }
 
 export interface UnlockStepResult {

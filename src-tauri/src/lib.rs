@@ -4,6 +4,7 @@ pub mod commands;
 pub mod crypto;
 pub mod generator;
 pub mod import_export;
+pub mod media;
 pub mod totp;
 pub mod vault;
 pub mod windows_sec;
@@ -12,6 +13,7 @@ pub mod wordlist;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use tauri::http::{header, Response, StatusCode};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -22,18 +24,224 @@ use crate::commands::{
     apply_window_screen_shield, lock_vault_and_notify, register_global_hotkey,
     summon_main_window_for_search, AppState,
 };
+use crate::media::{
+    decrypt_media_range, parse_http_range, read_media_header, MediaVariant,
+};
 use crate::windows_sec::{get_system_idle_secs, spawn_session_lock_listener};
+
+const MAX_STREAM_WINDOW_BYTES: u64 = 4 * 1024 * 1024; // 4 MiB per open-ended HTTP Range
+const MAX_FULL_NON_RANGE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB cap for non-range responses
+
+fn empty_media_response(status: StatusCode) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate, private")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let vault_arc = Arc::new(Mutex::new(VaultManager::new()));
     let vault_for_setup = Arc::clone(&vault_arc);
     let vault_for_window = Arc::clone(&vault_arc);
+    let vault_for_media = Arc::clone(&vault_arc);
 
     tauri::Builder::default()
         .manage(AppState { vault: vault_arc })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .register_asynchronous_uri_scheme_protocol("ivmedia", move |_ctx, request, responder| {
+            if request.method() == tauri::http::Method::OPTIONS {
+                let resp = Response::builder()
+                    .status(StatusCode::NO_CONTENT)
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+                    .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| Response::new(Vec::new()));
+                responder.respond(resp);
+                return;
+            }
+
+            let raw_path = request.uri().path().trim_start_matches('/');
+            let mut parts = raw_path.splitn(3, '.');
+            let (Some(token), Some(variant_str), Some(media_id)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                responder.respond(empty_media_response(StatusCode::BAD_REQUEST));
+                return;
+            };
+
+            let variant = match variant_str {
+                "blob" => MediaVariant::Blob,
+                "thumb" => MediaVariant::Thumb,
+                _ => {
+                    responder.respond(empty_media_response(StatusCode::BAD_REQUEST));
+                    return;
+                }
+            };
+
+            let auth = {
+                let mgr = vault_for_media.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.authorize_media_stream(token, media_id, variant)
+            };
+
+            let Some((media_dir, vault_key, mime_type)) = auth else {
+                responder.respond(empty_media_response(StatusCode::FORBIDDEN));
+                return;
+            };
+
+            let range_header = request
+                .headers()
+                .get(header::RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let is_head = request.method() == tauri::http::Method::HEAD;
+            let media_id_owned = media_id.to_string();
+
+            tauri::async_runtime::spawn_blocking(move || {
+                let header_info = match read_media_header(&media_dir, &media_id_owned, variant) {
+                    Ok(h) => h,
+                    Err(_) => {
+                        responder.respond(empty_media_response(StatusCode::NOT_FOUND));
+                        return;
+                    }
+                };
+                let total_len = header_info.plaintext_size;
+
+                if let Some(ref rh) = range_header {
+                    let Some((start, end)) =
+                        parse_http_range(rh, total_len, MAX_STREAM_WINDOW_BYTES)
+                    else {
+                        let resp = Response::builder()
+                            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                            .header(header::CONTENT_RANGE, format!("bytes */{}", total_len))
+                            .header(header::CACHE_CONTROL, "no-store")
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| Response::new(Vec::new()));
+                        responder.respond(resp);
+                        return;
+                    };
+
+                    let body = if is_head {
+                        Vec::new()
+                    } else {
+                        match decrypt_media_range(
+                            &media_dir,
+                            &media_id_owned,
+                            variant,
+                            &vault_key,
+                            start,
+                            end,
+                        ) {
+                            Ok((bytes, _)) => bytes,
+                            Err(_) => {
+                                responder.respond(empty_media_response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                ));
+                                return;
+                            }
+                        }
+                    };
+
+                    let content_len = end - start + 1;
+                    let resp = Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header(header::CONTENT_TYPE, mime_type)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(
+                            header::CONTENT_RANGE,
+                            format!("bytes {}-{}/{}", start, end, total_len),
+                        )
+                        .header(header::CONTENT_LENGTH, content_len.to_string())
+                        .header(
+                            header::CACHE_CONTROL,
+                            "no-store, no-cache, must-revalidate, private",
+                        )
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                        .body(body)
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                    responder.respond(resp);
+                } else {
+                    if total_len == 0 {
+                        let resp = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, mime_type)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::CONTENT_LENGTH, "0")
+                            .header(
+                                header::CACHE_CONTROL,
+                                "no-store, no-cache, must-revalidate, private",
+                            )
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| Response::new(Vec::new()));
+                        responder.respond(resp);
+                        return;
+                    }
+
+                    // If an un-ranged request arrives for a huge file (e.g. >64 MiB video),
+                    // serve a bounded 206 Partial Content window so RAM stays low.
+                    let (status, end) = if total_len > MAX_FULL_NON_RANGE_BYTES {
+                        (
+                            StatusCode::PARTIAL_CONTENT,
+                            (MAX_STREAM_WINDOW_BYTES - 1).min(total_len - 1),
+                        )
+                    } else {
+                        (StatusCode::OK, total_len - 1)
+                    };
+
+                    let body = if is_head {
+                        Vec::new()
+                    } else {
+                        match decrypt_media_range(
+                            &media_dir,
+                            &media_id_owned,
+                            variant,
+                            &vault_key,
+                            0,
+                            end,
+                        ) {
+                            Ok((bytes, _)) => bytes,
+                            Err(_) => {
+                                responder.respond(empty_media_response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                ));
+                                return;
+                            }
+                        }
+                    };
+
+                    let content_len = end + 1;
+                    let mut builder = Response::builder()
+                        .status(status)
+                        .header(header::CONTENT_TYPE, mime_type)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(header::CONTENT_LENGTH, content_len.to_string())
+                        .header(
+                            header::CACHE_CONTROL,
+                            "no-store, no-cache, must-revalidate, private",
+                        )
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+
+                    if status == StatusCode::PARTIAL_CONTENT {
+                        builder = builder.header(
+                            header::CONTENT_RANGE,
+                            format!("bytes 0-{}/{}", end, total_len),
+                        );
+                    }
+
+                    let resp = builder
+                        .body(body)
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                    responder.respond(resp);
+                }
+            });
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
 
@@ -183,6 +391,17 @@ pub fn run() {
             commands::import_from_file,
             commands::export_vault_backup,
             commands::export_protected_json,
+            commands::pick_open_media_files,
+            commands::get_media_items,
+            commands::import_media_files,
+            commands::save_media_thumbnail,
+            commands::update_media_item,
+            commands::toggle_media_favorite,
+            commands::soft_delete_media_item,
+            commands::restore_media_item,
+            commands::purge_media_item,
+            commands::empty_media_trash,
+            commands::export_media_item,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IronVault");

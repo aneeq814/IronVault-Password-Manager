@@ -798,9 +798,12 @@ export function SettingsView({
             Vault Storage, Import & Encrypted Backups
           </h2>
 
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs space-y-1">
             <div className="text-zinc-400">Active Vault File (atomic saves + last 5 rotating backups in `backups/`):</div>
-            <div className="mt-1 font-mono text-zinc-200 break-all selectable">{status.vault_path}</div>
+            <div className="font-mono text-zinc-200 break-all selectable">{status.vault_path}</div>
+            <div className="text-[11px] text-zinc-500 pt-0.5">
+              Encrypted photos & videos are stored as chunked AES-256-GCM blobs in the `media/` folder next to this vault file — include both when moving or backing up your vault.
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-4">

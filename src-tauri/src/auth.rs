@@ -1,4 +1,5 @@
 use chrono::Utc;
+use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,14 +13,15 @@ use crate::crypto::{
     sha256_bytes, unlock_envelope_keys, verify_recovery_code, CryptoError, KdfParams, SecretKey256,
     VaultEnvelope,
 };
+use crate::media::{delete_media_blobs, media_dir_for, MediaError, MediaVariant};
 use crate::totp::{
     build_ironvault_otpauth_uri, current_unix_secs, encode_base32_secret, generate_recovery_codes,
     generate_totp_secret, render_qr_svg, verify_totp_at, TotpError,
 };
 use crate::vault::{
     atomic_save_envelope, create_new_vault_file, load_configured_vault_path, read_envelope,
-    save_configured_vault_path, Folder, ItemData, PasswordHistoryEntry, VaultError, VaultItem,
-    VaultPayload, VaultSettings, MAX_PASSWORD_HISTORY,
+    save_configured_vault_path, Folder, ItemData, MediaItem, PasswordHistoryEntry, VaultError,
+    VaultItem, VaultPayload, VaultSettings, MAX_PASSWORD_HISTORY,
 };
 
 #[derive(Debug, Error)]
@@ -56,8 +58,21 @@ pub enum AuthError {
     Vault(#[from] VaultError),
     #[error("TOTP error: {0}")]
     Totp(#[from] TotpError),
+    #[error("Media error: {0}")]
+    Media(#[from] MediaError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+fn generate_media_session_token() -> String {
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +85,7 @@ pub struct VaultStatusDto {
     pub rate_limit_wait_secs: u64,
     pub settings: Option<VaultSettings>,
     pub remaining_recovery_codes: Option<usize>,
+    pub media_session_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +129,7 @@ pub struct UnlockedSession {
     pub totp_secret: Option<Zeroizing<Vec<u8>>>,
     pub payload: VaultPayload,
     pub pending_totp_setup: Option<PendingTotpSetup>,
+    pub media_session_token: String,
 }
 
 pub enum VaultState {
@@ -238,12 +255,13 @@ impl VaultManager {
             },
         };
 
-        let (settings, remaining_recovery_codes) = match &self.state {
+        let (settings, remaining_recovery_codes, media_session_token) = match &self.state {
             VaultState::Unlocked(s) => (
                 Some(s.payload.settings.clone()),
                 Some(s.payload.recovery_codes.len()),
+                Some(s.media_session_token.clone()),
             ),
-            _ => (None, None),
+            _ => (None, None, None),
         };
 
         VaultStatusDto {
@@ -255,6 +273,7 @@ impl VaultManager {
             rate_limit_wait_secs: self.rate_limiter.remaining_secs(now),
             settings,
             remaining_recovery_codes,
+            media_session_token,
         }
     }
 
@@ -300,6 +319,7 @@ impl VaultManager {
             totp_secret: None,
             payload,
             pending_totp_setup: None,
+            media_session_token: generate_media_session_token(),
         });
 
         Ok(self.status())
@@ -378,7 +398,7 @@ impl VaultManager {
         let plain = decrypt_envelope_payload(&envelope, &vault_key)?;
         let mut payload: VaultPayload =
             serde_json::from_slice(&plain).map_err(|_| AuthError::Vault(VaultError::InvalidJson))?;
-        let purged = payload.purge_expired_trash();
+        let (purged, purged_media_ids) = payload.purge_expired_trash();
 
         self.rate_limiter.reset();
         self.state = VaultState::Unlocked(UnlockedSession {
@@ -391,10 +411,15 @@ impl VaultManager {
             totp_secret: None,
             payload,
             pending_totp_setup: None,
+            media_session_token: generate_media_session_token(),
         });
 
         if purged > 0 {
             self.persist_unlocked_vault()?;
+            let mdir = media_dir_for(&self.vault_path);
+            for mid in purged_media_ids {
+                delete_media_blobs(&mdir, &mid);
+            }
         }
 
         Ok(UnlockStepResult {
@@ -468,7 +493,7 @@ impl VaultManager {
         if let Some(step) = matched_totp_step {
             self.last_used_totp_step = Some(step);
         }
-        let purged = payload.purge_expired_trash();
+        let (purged, purged_media_ids) = payload.purge_expired_trash();
         if purged > 0 {
             needs_save = true;
         }
@@ -479,6 +504,7 @@ impl VaultManager {
             _ => unreachable!(),
         };
 
+        let vault_path_for_cleanup = pending.vault_path.clone();
         self.rate_limiter.reset();
         self.state = VaultState::Unlocked(UnlockedSession {
             vault_path: pending.vault_path,
@@ -490,10 +516,15 @@ impl VaultManager {
             totp_secret: Some(pending.totp_secret),
             payload,
             pending_totp_setup: None,
+            media_session_token: generate_media_session_token(),
         });
 
         if needs_save {
             self.persist_unlocked_vault()?;
+            let mdir = media_dir_for(&vault_path_for_cleanup);
+            for mid in purged_media_ids {
+                delete_media_blobs(&mdir, &mid);
+            }
         }
 
         Ok(UnlockStepResult {
@@ -933,6 +964,11 @@ impl VaultManager {
                     item.folder_id = None;
                 }
             }
+            for media in &mut session.payload.media_items {
+                if media.folder_id.as_deref() == Some(id) {
+                    media.folder_id = None;
+                }
+            }
         }
         self.persist_unlocked_vault()?;
         Ok(())
@@ -985,6 +1021,231 @@ impl VaultManager {
         }
         self.persist_unlocked_vault()?;
         Ok(imported_count)
+    }
+
+    // --- Encrypted Media Vault CRUD & Streaming Authorization ---
+
+    pub fn get_media_items(&self) -> Result<Vec<MediaItem>, AuthError> {
+        let session = self.require_unlocked()?;
+        Ok(session.payload.media_items.clone())
+    }
+
+    /// Returns `(media_dir, cloned_vault_key)` strictly while unlocked so heavy disk I/O
+    /// (encryption/export) can run without holding the `VaultManager` mutex.
+    pub fn media_crypto_context(&self) -> Result<(PathBuf, SecretKey256), AuthError> {
+        let session = self.require_unlocked()?;
+        Ok((media_dir_for(&session.vault_path), session.vault_key.clone_key()))
+    }
+
+    /// Verifies the active unlock session & constant-time session token for `ivmedia` protocol requests.
+    /// Returns `(media_dir, cloned_vault_key, mime_type)` if authorized.
+    pub fn authorize_media_stream(
+        &self,
+        token: &str,
+        media_id: &str,
+        variant: MediaVariant,
+    ) -> Option<(PathBuf, SecretKey256, String)> {
+        let session = match &self.state {
+            VaultState::Unlocked(s) => s,
+            _ => return None,
+        };
+        let expected = session.media_session_token.as_bytes();
+        let provided = token.as_bytes();
+        if expected.len() != provided.len() || !bool::from(expected.ct_eq(provided)) {
+            return None;
+        }
+        let item = session
+            .payload
+            .media_items
+            .iter()
+            .find(|m| m.id == media_id)?;
+        let mime = match variant {
+            MediaVariant::Blob => item.mime_type.clone(),
+            MediaVariant::Thumb => "image/jpeg".to_string(),
+        };
+        Some((
+            media_dir_for(&session.vault_path),
+            session.vault_key.clone_key(),
+            mime,
+        ))
+    }
+
+    pub fn add_media_item_metadata(&mut self, item: MediaItem) -> Result<MediaItem, AuthError> {
+        {
+            let session = self.require_unlocked_mut()?;
+            session.payload.media_items.push(item.clone());
+        }
+        self.persist_unlocked_vault()?;
+        Ok(item)
+    }
+
+    pub fn mark_media_thumbnail_saved(
+        &mut self,
+        id: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+        duration_ms: Option<u64>,
+    ) -> Result<MediaItem, AuthError> {
+        let updated = {
+            let session = self.require_unlocked_mut()?;
+            let item = session
+                .payload
+                .media_items
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or(AuthError::ItemNotFound)?;
+            item.has_thumbnail = true;
+            if width.is_some() {
+                item.width = width;
+            }
+            if height.is_some() {
+                item.height = height;
+            }
+            if duration_ms.is_some() {
+                item.duration_ms = duration_ms;
+            }
+            item.updated_at = Utc::now().to_rfc3339();
+            item.clone()
+        };
+        self.persist_unlocked_vault()?;
+        Ok(updated)
+    }
+
+    pub fn update_media_item(
+        &mut self,
+        id: &str,
+        title: String,
+        folder_id: Option<String>,
+        tags: Vec<String>,
+        notes: String,
+        favorite: bool,
+    ) -> Result<MediaItem, AuthError> {
+        let updated = {
+            let session = self.require_unlocked_mut()?;
+            let item = session
+                .payload
+                .media_items
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or(AuthError::ItemNotFound)?;
+            let trimmed = title.trim();
+            if !trimmed.is_empty() {
+                item.title = trimmed.to_string();
+            }
+            item.folder_id = folder_id;
+            item.tags = tags;
+            item.notes = notes;
+            item.favorite = favorite;
+            item.updated_at = Utc::now().to_rfc3339();
+            item.clone()
+        };
+        self.persist_unlocked_vault()?;
+        Ok(updated)
+    }
+
+    pub fn toggle_media_favorite(&mut self, id: &str) -> Result<MediaItem, AuthError> {
+        let updated = {
+            let session = self.require_unlocked_mut()?;
+            let item = session
+                .payload
+                .media_items
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or(AuthError::ItemNotFound)?;
+            item.favorite = !item.favorite;
+            item.updated_at = Utc::now().to_rfc3339();
+            item.clone()
+        };
+        self.persist_unlocked_vault()?;
+        Ok(updated)
+    }
+
+    pub fn soft_delete_media_item(&mut self, id: &str) -> Result<(), AuthError> {
+        {
+            let session = self.require_unlocked_mut()?;
+            let item = session
+                .payload
+                .media_items
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or(AuthError::ItemNotFound)?;
+            item.deleted_at = Some(Utc::now().to_rfc3339());
+        }
+        self.persist_unlocked_vault()?;
+        Ok(())
+    }
+
+    pub fn restore_media_item(&mut self, id: &str) -> Result<(), AuthError> {
+        {
+            let session = self.require_unlocked_mut()?;
+            let item = session
+                .payload
+                .media_items
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or(AuthError::ItemNotFound)?;
+            item.deleted_at = None;
+            item.updated_at = Utc::now().to_rfc3339();
+        }
+        self.persist_unlocked_vault()?;
+        Ok(())
+    }
+
+    pub fn purge_media_item(&mut self, id: &str) -> Result<(), AuthError> {
+        let mdir = {
+            let session = self.require_unlocked_mut()?;
+            let before = session.payload.media_items.len();
+            session.payload.media_items.retain(|m| m.id != id);
+            if session.payload.media_items.len() == before {
+                return Err(AuthError::ItemNotFound);
+            }
+            media_dir_for(&session.vault_path)
+        };
+        self.persist_unlocked_vault()?;
+        delete_media_blobs(&mdir, id);
+        Ok(())
+    }
+
+    pub fn empty_media_trash(&mut self) -> Result<usize, AuthError> {
+        let (mdir, removed_ids) = {
+            let session = self.require_unlocked_mut()?;
+            let mut ids = Vec::new();
+            session.payload.media_items.retain(|m| {
+                if m.deleted_at.is_some() {
+                    ids.push(m.id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            (media_dir_for(&session.vault_path), ids)
+        };
+        let count = removed_ids.len();
+        if count > 0 {
+            self.persist_unlocked_vault()?;
+            for mid in removed_ids {
+                delete_media_blobs(&mdir, &mid);
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn get_media_export_context(
+        &self,
+        id: &str,
+    ) -> Result<(PathBuf, SecretKey256, String), AuthError> {
+        let session = self.require_unlocked()?;
+        let item = session
+            .payload
+            .media_items
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or(AuthError::ItemNotFound)?;
+        Ok((
+            media_dir_for(&session.vault_path),
+            session.vault_key.clone_key(),
+            item.original_filename.clone(),
+        ))
     }
 }
 
@@ -1158,6 +1419,103 @@ mod tests {
         } else {
             panic!("expected login item");
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_media_stream_auth_and_purge_cleans_encrypted_blobs() {
+        use crate::media::{encrypt_bytes_to_variant, media_file_path};
+        use crate::vault::MediaKind;
+
+        let (dir, path) = temp_vault_path("media_auth");
+        let mut mgr = VaultManager::with_fast_kdf_for_tests(path);
+        mgr.create_vault(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+
+        let token = mgr
+            .status()
+            .media_session_token
+            .expect("unlocked session should have media token");
+        let (mdir, vkey) = mgr.media_crypto_context().unwrap();
+
+        let media_id = uuid::Uuid::new_v4().to_string();
+        encrypt_bytes_to_variant(
+            b"fake-jpeg-bytes-secret",
+            &mdir,
+            &media_id,
+            MediaVariant::Blob,
+            &vkey,
+        )
+        .unwrap();
+        encrypt_bytes_to_variant(
+            b"fake-thumb-bytes",
+            &mdir,
+            &media_id,
+            MediaVariant::Thumb,
+            &vkey,
+        )
+        .unwrap();
+
+        let now = Utc::now().to_rfc3339();
+        mgr.add_media_item_metadata(MediaItem {
+            id: media_id.clone(),
+            title: "Passport Scan".to_string(),
+            original_filename: "passport.jpg".to_string(),
+            mime_type: "image/jpeg".to_string(),
+            kind: MediaKind::Image,
+            size_bytes: 22,
+            width: Some(800),
+            height: Some(600),
+            duration_ms: None,
+            favorite: false,
+            folder_id: None,
+            tags: vec!["id".to_string()],
+            notes: String::new(),
+            has_thumbnail: true,
+            created_at: now.clone(),
+            updated_at: now,
+            deleted_at: None,
+        })
+        .unwrap();
+
+        // Valid token succeeds; wrong token is rejected
+        assert!(mgr
+            .authorize_media_stream(&token, &media_id, MediaVariant::Blob)
+            .is_some());
+        assert!(mgr
+            .authorize_media_stream("wrong-token", &media_id, MediaVariant::Blob)
+            .is_none());
+
+        // Locking immediately invalidates stream authorization and get_media_items
+        mgr.lock();
+        assert!(mgr
+            .authorize_media_stream(&token, &media_id, MediaVariant::Blob)
+            .is_none());
+        assert!(matches!(mgr.get_media_items(), Err(AuthError::Locked)));
+
+        // Re-unlock issues a fresh token; old token stays invalid
+        mgr.unlock_with_password(Zeroizing::new("MasterPassword!2026".to_string()), None)
+            .unwrap();
+        let new_token = mgr.status().media_session_token.unwrap();
+        assert_ne!(token, new_token);
+        assert!(mgr
+            .authorize_media_stream(&token, &media_id, MediaVariant::Blob)
+            .is_none());
+        assert!(mgr
+            .authorize_media_stream(&new_token, &media_id, MediaVariant::Blob)
+            .is_some());
+
+        // Purging deletes both .ivblob and .ivthumb on disk
+        let blob_path = media_file_path(&mdir, &media_id, MediaVariant::Blob).unwrap();
+        let thumb_path = media_file_path(&mdir, &media_id, MediaVariant::Thumb).unwrap();
+        assert!(blob_path.exists());
+        assert!(thumb_path.exists());
+
+        mgr.purge_media_item(&media_id).unwrap();
+        assert!(!blob_path.exists());
+        assert!(!thumb_path.exists());
+        assert!(mgr.get_media_items().unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

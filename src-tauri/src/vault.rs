@@ -135,6 +135,49 @@ impl Drop for VaultItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Image,
+    Video,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MediaItem {
+    pub id: String,
+    pub title: String,
+    pub original_filename: String,
+    pub mime_type: String,
+    pub kind: MediaKind,
+    pub size_bytes: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub favorite: bool,
+    pub folder_id: Option<String>,
+    pub tags: Vec<String>,
+    pub notes: String,
+    pub has_thumbnail: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
+}
+
+impl Zeroize for MediaItem {
+    fn zeroize(&mut self) {
+        self.title.zeroize();
+        self.original_filename.zeroize();
+        self.tags.zeroize();
+        self.notes.zeroize();
+    }
+}
+
+impl Drop for MediaItem {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Folder {
     pub id: String,
     pub name: String,
@@ -164,6 +207,8 @@ impl Default for VaultSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultPayload {
     pub items: Vec<VaultItem>,
+    #[serde(default)]
+    pub media_items: Vec<MediaItem>,
     pub folders: Vec<Folder>,
     pub recovery_codes: Vec<HashedRecoveryCode>,
     pub settings: VaultSettings,
@@ -176,6 +221,7 @@ impl VaultPayload {
         let now = Utc::now().to_rfc3339();
         Self {
             items: Vec::new(),
+            media_items: Vec::new(),
             folders: vec![
                 Folder {
                     id: "folder-personal".to_string(),
@@ -197,10 +243,11 @@ impl VaultPayload {
         }
     }
 
-    /// Purges items that have been in Trash for more than 30 days.
-    pub fn purge_expired_trash(&mut self) -> usize {
+    /// Purges items and media items that have been in Trash for more than 30 days.
+    /// Returns `(total_purged_count, purged_media_ids)` so encrypted media blobs can be removed.
+    pub fn purge_expired_trash(&mut self) -> (usize, Vec<String>) {
         let cutoff = Utc::now() - Duration::days(TRASH_RETENTION_DAYS);
-        let before = self.items.len();
+        let before_items = self.items.len();
         self.items.retain(|item| match &item.deleted_at {
             None => true,
             Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
@@ -208,7 +255,25 @@ impl VaultPayload {
                 Err(_) => true,
             },
         });
-        before.saturating_sub(self.items.len())
+        let purged_items = before_items.saturating_sub(self.items.len());
+
+        let mut purged_media_ids = Vec::new();
+        self.media_items.retain(|m| {
+            let keep = match &m.deleted_at {
+                None => true,
+                Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
+                    Ok(dt) => dt.with_timezone(&Utc) > cutoff,
+                    Err(_) => true,
+                },
+            };
+            if !keep {
+                purged_media_ids.push(m.id.clone());
+            }
+            keep
+        });
+
+        let total = purged_items + purged_media_ids.len();
+        (total, purged_media_ids)
     }
 }
 
@@ -218,6 +283,10 @@ impl Zeroize for VaultPayload {
             item.zeroize();
         }
         self.items.clear();
+        for m in &mut self.media_items {
+            m.zeroize();
+        }
+        self.media_items.clear();
         self.recovery_codes.clear();
     }
 }

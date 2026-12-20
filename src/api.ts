@@ -1,7 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
   Folder,
   GeneratedSecret,
+  MediaImportSummary,
+  MediaItem,
   PassphraseGenOptions,
   PasswordGenOptions,
   TotpCodeInfo,
@@ -13,6 +15,14 @@ import type {
   VaultSettings,
   VaultStatusDto,
 } from "./types";
+
+export function getMediaUrl(
+  sessionToken: string,
+  variant: "blob" | "thumb",
+  mediaId: string,
+): string {
+  return convertFileSrc(`${sessionToken}.${variant}.${mediaId}`, "ivmedia");
+}
 
 export const api = {
   getVaultStatus: () => invoke<VaultStatusDto>("get_vault_status"),
@@ -121,4 +131,57 @@ export const api = {
       exportPassword,
       destPath,
     }),
+
+  // --- Encrypted Photos & Videos Vault ---
+  pickOpenMediaFiles: () => invoke<string[]>("pick_open_media_files"),
+  getMediaItems: () => invoke<MediaItem[]>("get_media_items"),
+  importMediaFiles: (
+    paths: string[],
+    folderId: string | null,
+    deleteOriginals: boolean,
+  ) =>
+    invoke<MediaImportSummary>("import_media_files", {
+      paths,
+      folderId,
+      deleteOriginals,
+    }),
+  saveMediaThumbnail: (
+    id: string,
+    jpegBytes: number[],
+    width: number | null,
+    height: number | null,
+    durationMs: number | null,
+  ) =>
+    invoke<MediaItem>("save_media_thumbnail", {
+      id,
+      jpegBytes,
+      width,
+      height,
+      durationMs,
+    }),
+  updateMediaItem: (
+    id: string,
+    title: string,
+    folderId: string | null,
+    tags: string[],
+    notes: string,
+    favorite: boolean,
+  ) =>
+    invoke<MediaItem>("update_media_item", {
+      id,
+      title,
+      folderId,
+      tags,
+      notes,
+      favorite,
+    }),
+  toggleMediaFavorite: (id: string) =>
+    invoke<MediaItem>("toggle_media_favorite", { id }),
+  softDeleteMediaItem: (id: string) =>
+    invoke<void>("soft_delete_media_item", { id }),
+  restoreMediaItem: (id: string) => invoke<void>("restore_media_item", { id }),
+  purgeMediaItem: (id: string) => invoke<void>("purge_media_item", { id }),
+  emptyMediaTrash: () => invoke<number>("empty_media_trash"),
+  exportMediaItem: (id: string, destPath: string) =>
+    invoke<void>("export_media_item", { id, destPath }),
 };

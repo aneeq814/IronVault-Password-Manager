@@ -6,9 +6,9 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 
 [![Download IronVault for Windows](https://img.shields.io/badge/Download-IronVault_v1.0.0_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.0.0/IronVault_1.0.0_x64-setup.exe)
 
-- **Windows 10/11 (64-bit) Installer:** [IronVault_1.0.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.0.0/IronVault_1.0.0_x64-setup.exe) (1.56 MB)
+- **Windows 10/11 (64-bit) Installer:** [IronVault_1.0.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.0.0/IronVault_1.0.0_x64-setup.exe) (1.60 MB)
 - **All Releases:** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases)
-- **SHA-256:** `dc89d635f6d341b8b23ef20d6ffd32ca88380d139c54fcf2cf3c1c9c3417af34`
+- **SHA-256:** `5a62cbf5733795134fa9d85a09bc4ea99f53bb37cbef9b24cada81cff4d7fa0d`
 
 ## Key Features
 
@@ -24,11 +24,12 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 - **Anti-Screen-Capture Shield** (`WDA_EXCLUDEFROMCAPTURE`) enabled by default
 - **Auto-Lock Monitors**: automatically locks on Windows session lock (`Win+L`), user switch, sleep/hibernate, OS-level idle timeout, or minimize to tray
 - **Auto-Clearing Clipboard**: automatically clears copied secrets after a configurable timeout
-- **Strict CSP**: network connections disabled (`connect-src 'none'`) for true offline operation
+- **Strict CSP**: external network connections disabled (local Tauri IPC & encrypted media protocol only) for true offline operation
 - **System Tray & Global Hotkey**: summon quickly via `Ctrl+Alt+Space` (configurable) or system tray
 
-### Vault Management
+### Vault Management & Encrypted Media Vault
 - **Item Types**: Logins (with URLs, built-in TOTP generator, custom fields, and password history), Payment Cards, Secure Notes, and Recovery Keys
+- **Encrypted Photos & Videos Vault**: dedicated media gallery with chunked **AES-256-GCM** encryption (`.ivblob` / `.ivthumb` sidecar store), zero-temp-file in-memory HTTP Range streaming for video seeking, fullscreen lightbox with zoom & video player, encrypted thumbnails, drag-and-drop import, optional delete-original-after-encrypting toggle, and folder/tag/favorite/trash support
 - **Organization**: Folders, tags, favorites, instant search, and soft-delete trash
 - **Password & Passphrase Generator**: customizable cryptographic random passwords and diceware-style passphrases
 - **Vault Health Audit**: identifies weak, reused, or stale credentials
@@ -63,7 +64,7 @@ npm run tauri build
 
 ```text
 ├── src/                  # React + TypeScript frontend
-│   ├── components/       # UI views (Unlock, Setup, Inspector, Generator, Audit, Settings)
+│   ├── components/       # UI views (Unlock, Setup, Inspector, MediaGallery, Generator, Audit, Settings)
 │   ├── api.ts            # Tauri IPC wrappers
 │   └── types.ts          # Shared TypeScript interfaces
 ├── src-tauri/            # Rust backend & Tauri v2 configuration
@@ -71,6 +72,7 @@ npm run tauri build
 │   │   ├── crypto.rs     # Argon2id, HKDF, AES-256-GCM, SecretKey256
 │   │   ├── auth.rs       # Vault lifecycle, keyfile, TOTP, rate limiting
 │   │   ├── vault.rs      # Vault data model and operations
+│   │   ├── media.rs      # Chunked AES-256-GCM encrypted photo/video store & Range streaming
 │   │   ├── windows_sec.rs# Screen shield, idle/session lock, clipboard security
 │   │   ├── generator.rs  # Password & passphrase generator
 │   │   ├── totp.rs       # TOTP generation & QR provisioning
