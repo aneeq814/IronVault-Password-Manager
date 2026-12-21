@@ -1,6 +1,7 @@
 # IronVault Password Manager
 
 [![CI](https://github.com/aneeq814/IronVault-Password-Manager/actions/workflows/ci.yml/badge.svg)](https://github.com/aneeq814/IronVault-Password-Manager/actions/workflows/ci.yml)
+[![Website](https://img.shields.io/badge/Website-IronVault_Docs-06b6d4.svg)](https://aneeq814.github.io/IronVault-Password-Manager/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
 [![100% Offline](https://img.shields.io/badge/Network-100%25_Offline-emerald.svg)](SECURITY.md)
 
@@ -140,4 +141,4 @@ Released under the [MIT License](LICENSE).
 
 ## Author
 
-Made by **Muhammad Aneeq Khan**.
+Made by **Muhammad Aneeq Khan** ([@aneeq814](https://github.com/aneeq814)).

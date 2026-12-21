@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://aneeq814.github.io/IronVault-Password-Manager/sitemap.xml
