@@ -1,4 +1,4 @@
-/// Bundled offline EFF-inspired memorable Diceware wordlist (1,024 distinct words = 10.0 bits/word).
+/// Bundled offline EFF-inspired memorable Diceware wordlist (2,304 distinct words ≈ 11.17 bits/word).
 /// Embedded directly into the Rust binary for 100% offline passphrase generation.
 pub const EFF_WORDLIST: &[&str] = &[
     "abacus", "abbey", "acorn", "acrid", "action", "actor", "acute", "adapt",
@@ -288,5 +288,18 @@ pub const EFF_WORDLIST: &[&str] = &[
     "worse", "worst", "worth", "would", "wound", "woven", "wrack", "wrath",
     "wreak", "wreck", "wrest", "wring", "wrist", "write", "wrong", "wrote",
     "wrung", "wryly", "yacht", "yearn", "yeast", "yield", "young", "youth",
-    "zebra", "zesty", "zonal", "abode", "abyss", "acclaim", "acorn", "adobe",
+    "zebra", "zesty", "zonal", "abode", "abyss", "acclaim", "aloha", "zephyr",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn test_eff_wordlist_has_2304_unique_words() {
+        assert_eq!(EFF_WORDLIST.len(), 2304);
+        let unique: HashSet<&str> = EFF_WORDLIST.iter().copied().collect();
+        assert_eq!(unique.len(), 2304, "EFF_WORDLIST must contain 2304 unique words");
+    }
+}

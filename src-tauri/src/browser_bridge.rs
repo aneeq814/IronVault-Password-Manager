@@ -11,10 +11,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+use url::Url;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthError, VaultManager, VaultState};
@@ -28,8 +32,11 @@ pub const NATIVE_HOST_NAME: &str = "local.ironvault.browser";
 pub const DEFAULT_CHROMIUM_EXT_ID: &str = "jbhaijcndmfbikgfbkbbolahdafegefj";
 pub const FIREFOX_ADDON_ID: &str = "ironvault-browser@ironvault.local";
 const MAX_FRAME_BYTES: usize = 1024 * 1024; // 1 MiB safety limit
-const MAX_TIMESTAMP_SKEW_SECS: i64 = 120;
+const MAX_TIMESTAMP_SKEW_SECS: u64 = 120;
 const PAIR_TTL_SECS: u64 = 120;
+const MAX_PENDING_PAIRS: usize = 8;
+const MAX_REPLAY_CACHE_ENTRIES: usize = 10_000;
+const MAX_CONCURRENT_PIPE_CLIENTS: usize = 32;
 
 #[derive(Debug, Error)]
 pub enum BrowserBridgeError {
@@ -182,6 +189,8 @@ impl BrowserBridgeState {
         mgr.add_paired_browser_client(client)
             .map_err(|e| e.to_string())?;
 
+        // Refresh TTL upon approval so the extension has a full polling window to claim the key
+        entry.created_at = Instant::now();
         entry.decision = PairDecision::Approved {
             client_id,
             shared_key_b64,
@@ -195,18 +204,63 @@ impl BrowserBridgeState {
             .pending_pairs
             .get_mut(pending_id)
             .ok_or_else(|| "Pairing request expired or not found".to_string())?;
+        if !matches!(entry.decision, PairDecision::Pending) {
+            return Err("Pairing request was already handled".to_string());
+        }
         entry.decision = PairDecision::Denied;
         Ok(())
     }
 }
 
 pub fn default_pipe_name() -> String {
+    #[cfg(windows)]
+    if let Ok(sid) = win_pipe::current_user_sid_string() {
+        let clean: String = sid
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        return format!(r"\\.\pipe\IronVault_BrowserBridge_v1_{}", clean);
+    }
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
     let clean: String = user
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
     format!(r"\\.\pipe\IronVault_BrowserBridge_v1_{}", clean)
+}
+
+/// Extracts the browser-authenticated extension origin/ID from native messaging CLI arguments.
+/// Chrome/Edge/Brave pass `chrome-extension://<32-char-id>/`; Firefox passes the add-on ID.
+pub fn extract_cli_verified_extension_id(args: &[String]) -> Option<String> {
+    for arg in args.iter().skip(1) {
+        let trimmed = arg.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("chrome-extension://") {
+            let id = rest.trim_end_matches('/');
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        } else if let Some(rest) = lower.strip_prefix("extension://") {
+            let id = rest.trim_end_matches('/');
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        } else if let Some(rest) = lower.strip_prefix("moz-extension://") {
+            let id = rest.trim_end_matches('/');
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        } else if lower == FIREFOX_ADDON_ID {
+            return Some(FIREFOX_ADDON_ID.to_string());
+        }
+    }
+    None
 }
 
 /// Detects if `ironvault.exe` was spawned by Chrome, Edge, Brave, Firefox, or a test runner
@@ -273,144 +327,290 @@ pub struct ParsedOrigin {
     pub base_domain: String,
 }
 
-fn is_two_part_public_suffix(s: &str) -> bool {
+impl ParsedOrigin {
+    fn effective_port(&self) -> u16 {
+        self.port
+            .unwrap_or(if self.scheme == "http" { 80 } else { 443 })
+    }
+}
+
+fn is_ip_or_local_host(host: &str) -> bool {
+    host == "localhost"
+        || host.starts_with('[')
+        || host.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// Comprehensive ICANN ccTLD + Mozilla PSL Private multi-tenant hosting suffixes
+/// (prevents cross-tenant credential leakage on `*.herokuapp.com`, `*.github.io`, `*.pages.dev`,
+/// `*.com.tw`, `*.co.il`, `*.s3.<region>.amazonaws.com`, etc.).
+fn is_multi_label_public_suffix(s: &str) -> bool {
     matches!(
         s,
-        "co.uk"
-            | "org.uk"
-            | "gov.uk"
-            | "ac.uk"
-            | "com.au"
-            | "net.au"
-            | "org.au"
-            | "com.pk"
-            | "edu.pk"
-            | "gov.pk"
-            | "org.pk"
-            | "co.jp"
-            | "ne.jp"
-            | "or.jp"
-            | "co.in"
-            | "net.in"
-            | "org.in"
-            | "com.br"
-            | "com.cn"
-            | "com.sg"
-            | "com.tr"
-            | "co.nz"
-            | "co.za"
-            | "com.mx"
-            | "co.kr"
+        // ICANN multi-part ccTLDs
+        "co.uk" | "org.uk" | "me.uk" | "gov.uk" | "ac.uk" | "ltd.uk" | "plc.uk" | "net.uk" | "sch.uk"
+        | "com.au" | "net.au" | "org.au" | "edu.au" | "gov.au" | "asn.au" | "id.au"
+        | "com.pk" | "edu.pk" | "gov.pk" | "org.pk" | "net.pk"
+        | "co.jp" | "ne.jp" | "or.jp" | "go.jp" | "ac.jp" | "ed.jp" | "gr.jp" | "lg.jp"
+        | "co.in" | "net.in" | "org.in" | "gen.in" | "firm.in" | "ind.in" | "nic.in" | "ac.in" | "edu.in" | "gov.in"
+        | "com.br" | "net.br" | "org.br" | "gov.br" | "edu.br" | "adv.br" | "eng.br"
+        | "com.cn" | "net.cn" | "org.cn" | "gov.cn" | "edu.cn"
+        | "com.tw" | "net.tw" | "org.tw" | "edu.tw" | "gov.tw" | "idv.tw"
+        | "com.hk" | "org.hk" | "edu.hk" | "gov.hk" | "net.hk" | "idv.hk"
+        | "com.sg" | "net.sg" | "org.sg" | "edu.sg" | "gov.sg"
+        | "com.tr" | "net.tr" | "org.tr" | "gov.tr" | "edu.tr" | "gen.tr" | "biz.tr" | "bel.tr"
+        | "co.nz" | "net.nz" | "org.nz" | "govt.nz" | "ac.nz" | "school.nz"
+        | "co.za" | "org.za" | "net.za" | "gov.za" | "ac.za" | "web.za"
+        | "com.mx" | "org.mx" | "gob.mx" | "edu.mx" | "net.mx"
+        | "co.kr" | "or.kr" | "ne.kr" | "re.kr" | "go.kr" | "ac.kr"
+        | "co.il" | "org.il" | "net.il" | "ac.il" | "gov.il" | "muni.il"
+        | "com.ar" | "net.ar" | "org.ar" | "gob.ar" | "edu.ar"
+        | "com.pl" | "net.pl" | "org.pl" | "info.pl" | "edu.pl" | "gov.pl" | "waw.pl"
+        | "com.my" | "net.my" | "org.my" | "gov.my" | "edu.my"
+        | "co.id" | "or.id" | "ac.id" | "go.id" | "web.id" | "sch.id"
+        | "com.ua" | "net.ua" | "org.ua" | "gov.ua" | "edu.ua" | "kiev.ua"
+        | "co.th" | "or.th" | "ac.th" | "go.th" | "in.th"
+        | "com.vn" | "net.vn" | "org.vn" | "edu.vn" | "gov.vn"
+        | "com.ph" | "net.ph" | "org.ph" | "gov.ph" | "edu.ph"
+        | "com.eg" | "edu.eg" | "gov.eg" | "org.eg"
+        | "com.sa" | "net.sa" | "org.sa" | "gov.sa" | "edu.sa"
+        | "co.ae" | "net.ae" | "org.ae" | "gov.ae" | "ac.ae"
+        | "com.co" | "net.co" | "org.co" | "gov.co" | "edu.co"
+        | "com.pe" | "org.pe" | "gob.pe" | "edu.pe"
+        | "com.ve" | "com.ng" | "org.ng" | "gov.ng" | "edu.ng"
+        | "co.ke" | "or.ke" | "ac.ke" | "go.ke"
+        | "com.ru" | "net.ru" | "org.ru" | "spb.ru" | "msk.ru"
+        | "com.es" | "nom.es" | "org.es" | "gob.es" | "edu.es"
+        | "com.pt" | "org.pt" | "edu.pt" | "gov.pt"
+        | "co.cr" | "co.ve" | "co.vi" | "eu.org" | "uk.com" | "us.com" | "de.com" | "co.cc"
+        // Private multi-tenant cloud & PaaS public suffixes
+        | "github.io" | "gitlab.io" | "bitbucket.io" | "codeberg.page"
+        | "herokuapp.com" | "herokudns.com" | "herokussl.com"
+        | "pages.dev" | "workers.dev" | "r2.dev" | "trycloudflare.com"
+        | "vercel.app" | "now.sh" | "netlify.app" | "netlify.com"
+        | "web.app" | "firebaseapp.com" | "appspot.com" | "run.app" | "cloudfunctions.net"
+        | "azurewebsites.net" | "azurestaticapps.net" | "azureedge.net" | "azurecontainer.io"
+        | "cloudfront.net" | "amazonaws.com" | "amplifyapp.com" | "awsapprunner.com" | "elasticbeanstalk.com"
+        | "fly.dev" | "onrender.com" | "railway.app" | "surge.sh" | "glitch.me"
+        | "repl.co" | "replit.dev" | "replit.app" | "pythonanywhere.com"
+        | "blogspot.com" | "wordpress.com" | "tumblr.com" | "wixsite.com" | "webflow.io"
+        | "squarespace.com" | "myshopify.com" | "pantheonsite.io" | "kinsta.cloud" | "wpengine.com"
+        | "ngrok.io" | "ngrok-free.app" | "localtunnel.me" | "serveo.net"
+        | "duckdns.org" | "ddns.net" | "no-ip.org" | "hopto.org" | "zapto.org" | "sytes.net"
+        | "ts.net" | "000webhostapp.com" | "fastly.net" | "akamaized.net" | "b-cdn.net"
+        | "deno.dev" | "val.run" | "hf.space" | "streamlit.app" | "gradio.live"
+        | "gitbook.io" | "readthedocs.io" | "notion.site" | "zendesk.com"
+        | "force.com" | "salesforce.com" | "sharepoint.com" | "b2clogin.com" | "okta.com" | "auth0.com" | "onelogin.com"
     )
 }
 
+fn is_three_label_public_suffix(last_three: &[&str]) -> bool {
+    if last_three.len() != 3 {
+        return false;
+    }
+    let joined = format!("{}.{}.{}", last_three[0], last_three[1], last_three[2]);
+    if matches!(
+        joined.as_str(),
+        "s3.amazonaws.com"
+            | "storage.googleapis.com"
+            | "cloudapp.azure.com"
+            | "my.salesforce.com"
+            | "core.windows.net"
+            | "compute.amazonaws.com"
+    ) {
+        return true;
+    }
+    // Wildcard regional cloud suffixes: *.amazonaws.com (e.g., s3.us-east-1.amazonaws.com -> 4 labels checked below)
+    last_three[1] == "amazonaws" && last_three[2] == "com"
+}
+
 fn compute_base_domain(host: &str) -> String {
-    // IP addresses or localhost have no parent domain
-    if host == "localhost"
-        || host.starts_with('[')
-        || host.chars().all(|c| c.is_ascii_digit() || c == '.')
-    {
+    if is_ip_or_local_host(host) {
         return host.to_string();
     }
     let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.len() <= 2 {
-        return host.to_string();
+    if parts.len() <= 1 {
+        return String::new();
     }
+    if parts.len() == 2 {
+        let two = format!("{}.{}", parts[0], parts[1]);
+        // If the host ITSELF is a known multi-label public suffix (e.g. "github.io", "co.uk"),
+        // it has no registrable base domain for cross-subdomain matching!
+        if is_multi_label_public_suffix(&two) {
+            return String::new();
+        }
+        return two;
+    }
+
+    // Check 4-label regional AWS/Azure suffixes (e.g., <bucket>.s3.us-east-1.amazonaws.com, <acct>.blob.core.windows.net)
+    if parts.len() >= 4 {
+        let last_four_joined = format!(
+            "{}.{}.{}.{}",
+            parts[parts.len() - 4],
+            parts[parts.len() - 3],
+            parts[parts.len() - 2],
+            parts[parts.len() - 1]
+        );
+        let is_four_part = last_four_joined == "blob.core.windows.net"
+            || (parts[parts.len() - 2] == "amazonaws"
+                && parts[parts.len() - 1] == "com"
+                && matches!(
+                    parts[parts.len() - 4],
+                    "s3" | "s3-website" | "execute-api" | "lambda-url" | "elb"
+                ));
+        if is_four_part {
+            return if parts.len() >= 5 {
+                format!("{}.{}", parts[parts.len() - 5], last_four_joined)
+            } else {
+                String::new()
+            };
+        }
+    }
+
+    // Check 3-label public suffixes
+    let last_three = &parts[parts.len() - 3..];
+    if is_three_label_public_suffix(last_three) {
+        return if parts.len() >= 4 {
+            format!(
+                "{}.{}.{}.{}",
+                parts[parts.len() - 4],
+                last_three[0],
+                last_three[1],
+                last_three[2]
+            )
+        } else {
+            String::new()
+        };
+    }
+
+    // Check 2-label public suffixes
     let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-    if is_two_part_public_suffix(&last_two) && parts.len() >= 3 {
-        format!(
+    if is_multi_label_public_suffix(&last_two) {
+        return format!(
             "{}.{}.{}",
             parts[parts.len() - 3],
             parts[parts.len() - 2],
             parts[parts.len() - 1]
-        )
-    } else {
-        last_two
+        );
     }
+
+    last_two
 }
 
-/// Parses an HTTP/HTTPS URL into a normalized origin; strictly rejects `javascript:`, `file:`,
-/// `data:`, `chrome:`, and malformed URLs.
-pub fn parse_http_origin(raw: &str) -> Option<ParsedOrigin> {
+fn has_scheme_like_prefix(s: &str) -> bool {
+    let Some(colon_pos) = s.find(':') else {
+        return false;
+    };
+    let before_delim = s.split(['/', '?', '#']).next().unwrap_or("");
+    if colon_pos >= before_delim.len() {
+        return false;
+    }
+    let prefix = &s[..colon_pos];
+    if prefix.is_empty() {
+        return false;
+    }
+    // Distinguish `host:port` (e.g. `localhost:3000`) from `scheme:` (e.g. `mailto:a@b.com`, `javascript:x`)
+    let after_colon = &s[colon_pos + 1..];
+    if after_colon.starts_with("//") {
+        return true;
+    }
+    // If what follows `:` is purely a port before `/`, `?`, `#`, treat as `host:port`
+    let port_candidate = after_colon.split(['/', '?', '#']).next().unwrap_or("");
+    if !port_candidate.is_empty() && port_candidate.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    // Otherwise it's a non-HTTP scheme like `mailto:`, `javascript:`, `data:`, `file:`, `about:`
+    prefix
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_alphabetic())
+        .unwrap_or(false)
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn parse_http_origin_inner(raw: &str, allow_implicit_https: bool) -> Option<ParsedOrigin> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-
-    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
-        ("https".to_string(), r)
-    } else if let Some(r) = trimmed.strip_prefix("http://") {
-        ("http".to_string(), r)
-    } else if trimmed.contains("://") || trimmed.to_ascii_lowercase().starts_with("javascript:")
-        || trimmed.to_ascii_lowercase().starts_with("data:")
-        || trimmed.to_ascii_lowercase().starts_with("file:")
-        || trimmed.to_ascii_lowercase().starts_with("about:")
+    let parsed = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://")
+        || trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://")
     {
+        Url::parse(trimmed).ok()?
+    } else if !allow_implicit_https || has_scheme_like_prefix(trimmed) {
         return None;
     } else {
-        // Saved vault URLs occasionally omit scheme (e.g., "github.com/login")
-        ("https".to_string(), trimmed)
+        Url::parse(&format!("https://{}", trimmed)).ok()?
     };
 
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
-    // Strip optional userinfo (`user@host`)
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-    if host_port.is_empty() || host_port.contains(char::is_whitespace) {
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
         return None;
     }
 
-    let (host_raw, port) = if host_port.starts_with('[') {
-        if let Some(end) = host_port.find(']') {
-            let h = &host_port[..=end];
-            let p = host_port[end + 1..]
-                .strip_prefix(':')
-                .and_then(|s| s.parse::<u16>().ok());
-            (h, p)
-        } else {
-            return None;
-        }
-    } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
-        let p = p_str.parse::<u16>().ok()?;
-        (h, Some(p))
-    } else {
-        (host_port, None)
-    };
-
-    let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || host.contains("..") {
+    let raw_host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    if raw_host.is_empty() || raw_host.contains("..") {
         return None;
     }
-    let normalized_host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    // Only strip `www.` when at least two labels remain (`www.com` stays `www.com`!)
+    let normalized_host = if !raw_host.starts_with('[')
+        && raw_host.starts_with("www.")
+        && raw_host[4..].contains('.')
+    {
+        raw_host[4..].to_string()
+    } else {
+        raw_host
+    };
     let base_domain = compute_base_domain(&normalized_host);
 
     Some(ParsedOrigin {
         scheme,
         host: normalized_host,
-        port,
+        port: parsed.port(),
         base_domain,
     })
 }
 
-/// Strictly compares a browser tab's `page_url` against a saved item's `saved_url`.
-/// Returns `Some(("exact_host", 100))` or `Some(("base_domain", 70))`, or `None` if no match.
-pub fn match_url_domain(page_url: &str, saved_url: &str) -> Option<(&'static str, u32)> {
-    // Tab URL MUST explicitly start with http:// or https://
-    let lower_page = page_url.trim().to_ascii_lowercase();
-    if !lower_page.starts_with("https://") && !lower_page.starts_with("http://") {
+/// Parses an HTTP/HTTPS URL into a normalized origin; strictly rejects `javascript:`, `file:`,
+/// `data:`, `mailto:`, `chrome:`, and malformed URLs.
+pub fn parse_http_origin(raw: &str) -> Option<ParsedOrigin> {
+    parse_http_origin_inner(raw, true)
+}
+
+/// Sanitizes a browser URL before saving into the vault by stripping query parameters and
+/// fragments (preventing OAuth `?code=...&token=...` secrets from being saved in vault URLs).
+fn sanitize_url_for_storage(raw: &str) -> Option<String> {
+    let mut parsed = Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
         return None;
     }
-    let page = parse_http_origin(page_url)?;
-    let saved = parse_http_origin(saved_url)?;
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    Some(parsed.to_string())
+}
 
-    // For localhost / 127.0.0.1, if both specify ports they must match so dev apps don't collide
-    if page.host == "localhost" || page.host == "127.0.0.1" {
-        if page.host != saved.host {
+/// Strictly compares a browser tab's `page_url` against a saved item's `saved_url`.
+/// Returns `Some(("exact_host", 100))` or `Some(("base_domain", 70))`, or `None` if no match.
+/// Enforces HTTPS downgrade protection, effective port isolation on loopback/IP hosts,
+/// and PSL multi-tenant isolation.
+pub fn match_url_domain(page_url: &str, saved_url: &str) -> Option<(&'static str, u32)> {
+    // Tab URL MUST explicitly start with http:// or https://
+    let page = parse_http_origin_inner(page_url, false)?;
+    let saved = parse_http_origin_inner(saved_url, true)?;
+
+    // Block HTTPS -> HTTP downgrade attacks (allow HTTP -> HTTPS upgrades)
+    if saved.scheme == "https" && page.scheme != "https" {
+        return None;
+    }
+
+    // For localhost, 127.0.0.1, [::1], and IP literals, enforce strict host + effective port equality
+    if is_ip_or_local_host(&page.host) || is_ip_or_local_host(&saved.host) {
+        if page.host != saved.host || page.effective_port() != saved.effective_port() {
             return None;
-        }
-        if let (Some(pp), Some(sp)) = (page.port, saved.port) {
-            if pp != sp {
-                return None;
-            }
         }
         return Some(("exact_host", 100));
     }
@@ -611,8 +811,10 @@ fn handle_pair_request(
         .take(32)
         .collect::<String>();
     let extension_id = req
-        .get("extension_id")
+        .get("verified_extension_id")
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| req.get("extension_id").and_then(|v| v.as_str()))
         .unwrap_or("")
         .chars()
         .take(128)
@@ -632,6 +834,19 @@ fn handle_pair_request(
     {
         let mut st = bridge.lock().unwrap_or_else(|e| e.into_inner());
         st.prune_expired();
+        // Replace any existing pending request from the same extension_id so repeated clicks don't flood
+        if !extension_id.is_empty() {
+            st.pending_pairs.retain(|_, v| {
+                !(matches!(v.decision, PairDecision::Pending) && v.extension_id == extension_id)
+            });
+        }
+        if st.pending_pairs.len() >= MAX_PENDING_PAIRS {
+            return json!({
+                "ok": false,
+                "error": "TOO_MANY_PENDING_PAIRS",
+                "message": "Too many pending pairing requests. Please approve or deny existing requests in IronVault first."
+            });
+        }
         st.pending_pairs.insert(
             pending_id.clone(),
             PendingPairEntry {
@@ -717,9 +932,13 @@ fn handle_encrypted_request(
         return json!({ "ok": false, "error": "MISSING_CIPHERTEXT" });
     };
 
-    // 1. Freshness window check (±120s)
+    if client_id.is_empty() || client_id.len() > 128 || request_id.is_empty() || request_id.len() > 128 {
+        return json!({ "ok": false, "error": "INVALID_IDENTIFIER" });
+    }
+
+    // 1. Freshness window check (±120s) using overflow-free abs_diff
     let now_unix = current_unix_i64();
-    if (now_unix - timestamp).abs() > MAX_TIMESTAMP_SKEW_SECS {
+    if now_unix.abs_diff(timestamp) > MAX_TIMESTAMP_SKEW_SECS {
         return json!({
             "ok": false,
             "error": "STALE_TIMESTAMP",
@@ -727,19 +946,18 @@ fn handle_encrypted_request(
         });
     }
 
-    // 2. Anti-replay check
+    // 2. Fast pre-check against replay cache (DO NOT insert until AES-GCM authentication succeeds!)
+    let replay_key = (client_id.to_string(), request_id.to_string());
     {
         let mut st = bridge.lock().unwrap_or_else(|e| e.into_inner());
         st.prune_expired();
-        let key = (client_id.to_string(), request_id.to_string());
-        if st.replay_cache.contains_key(&key) {
+        if st.replay_cache.contains_key(&replay_key) {
             return json!({
                 "ok": false,
                 "error": "REPLAY_DETECTED",
                 "message": "Duplicate request_id rejected"
             });
         }
-        st.replay_cache.insert(key, Instant::now());
     }
 
     // 3. Look up paired client's 256-bit key inside the UNLOCKED vault
@@ -809,6 +1027,31 @@ fn handle_encrypted_request(
         }
     };
 
+    // 4b. Authenticated! Now atomically check-and-insert into bounded replay cache.
+    {
+        let mut st = bridge.lock().unwrap_or_else(|e| e.into_inner());
+        st.prune_expired();
+        if st.replay_cache.contains_key(&replay_key) {
+            return json!({
+                "ok": false,
+                "error": "REPLAY_DETECTED",
+                "message": "Duplicate request_id rejected"
+            });
+        }
+        if st.replay_cache.len() >= MAX_REPLAY_CACHE_ENTRIES {
+            // Evict oldest entry to keep cache strictly bounded
+            if let Some(oldest_k) = st
+                .replay_cache
+                .iter()
+                .min_by_key(|(_, seen)| *seen)
+                .map(|(k, _)| k.clone())
+            {
+                st.replay_cache.remove(&oldest_k);
+            }
+        }
+        st.replay_cache.insert(replay_key, Instant::now());
+    }
+
     // 5. Execute inner vault action strictly in Rust
     let inner_response = dispatch_inner_action(&inner, client_id, vault, callbacks);
 
@@ -837,15 +1080,37 @@ fn dispatch_inner_action(
     let action = inner.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let mut mgr = vault.lock().unwrap_or_else(|e| e.into_inner());
 
-    // Update last_used_at in memory (non-persisting to avoid disk thrashing on every tab switch)
-    if let VaultState::Unlocked(ref mut s) = mgr.state {
-        if let Some(c) = s
-            .payload
-            .browser_clients
-            .iter_mut()
-            .find(|c| c.client_id == client_id)
-        {
+    // Re-check unlocked status, browser_integration_enabled, and client membership under lock
+    match mgr.state {
+        VaultState::Unlocked(ref mut s) => {
+            if !s.payload.settings.browser_integration_enabled {
+                return json!({
+                    "ok": false,
+                    "error": "INTEGRATION_DISABLED",
+                    "message": "Browser Integration is disabled in IronVault Settings."
+                });
+            }
+            let Some(c) = s
+                .payload
+                .browser_clients
+                .iter_mut()
+                .find(|c| c.client_id == client_id)
+            else {
+                return json!({
+                    "ok": false,
+                    "error": "UNPAIRED_CLIENT",
+                    "message": "This browser extension was revoked. Please pair again."
+                });
+            };
             c.last_used_at = Utc::now().to_rfc3339();
+        }
+        _ => {
+            return json!({
+                "ok": false,
+                "error": "VAULT_LOCKED",
+                "locked": true,
+                "message": "IronVault is locked. Unlock IronVault desktop to continue."
+            });
         }
     }
 
@@ -917,17 +1182,30 @@ fn dispatch_inner_action(
                     ));
                 }
             }
-            matches.sort_by(|a, b| b.0.cmp(&a.0));
+            matches.sort_by_key(|a| std::cmp::Reverse(a.0));
             let list: Vec<Value> = matches.into_iter().map(|(_, v)| v).collect();
             json!({ "ok": true, "matches": list })
         }
 
         "get_fill_secret" => {
             let item_id = inner.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
-            let page_url = inner.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let page_url = inner
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
 
-            // Verify clearance & extract unredacted login strictly in Rust
-            let item = match mgr.get_item_unredacted(item_id) {
+            // Strictly require a valid http/https page URL (never allow empty/omitted url bypass!)
+            let Some(page_origin) = parse_http_origin_inner(page_url, false) else {
+                return json!({
+                    "ok": false,
+                    "error": "ORIGIN_MISMATCH",
+                    "message": "A valid http/https page URL is required to retrieve login credentials."
+                });
+            };
+
+            // Verify active (non-trashed) item & reprompt clearance strictly in Rust
+            let item = match mgr.get_active_item_unredacted(item_id) {
                 Ok(i) => i,
                 Err(AuthError::RepromptRequired) => {
                     return json!({
@@ -948,19 +1226,17 @@ fn dispatch_inner_action(
                 return json!({ "ok": false, "error": "NOT_A_LOGIN" });
             };
 
-            // Require a valid http/https page URL and verify origin match if item has URLs
-            if !page_url.is_empty() && !l.urls.is_empty() {
-                let matches_any = l
-                    .urls
+            // Always verify the active page URL matches one of this login's saved URLs
+            let matches_any = !l.urls.is_empty()
+                && l.urls
                     .iter()
                     .any(|u| match_url_domain(page_url, u).is_some());
-                if !matches_any {
-                    return json!({
-                        "ok": false,
-                        "error": "ORIGIN_MISMATCH",
-                        "message": "Refused autofill because the active page domain does not match this login's saved URLs."
-                    });
-                }
+            if !matches_any {
+                return json!({
+                    "ok": false,
+                    "error": "ORIGIN_MISMATCH",
+                    "message": "Refused autofill because the active page domain does not match this login's saved URLs."
+                });
             }
 
             let totp_info = l
@@ -969,12 +1245,9 @@ fn dispatch_inner_action(
                 .filter(|s| !s.trim().is_empty())
                 .and_then(|s| compute_item_totp(s).ok());
 
-            let host_label = parse_http_origin(page_url)
-                .map(|o| o.host)
-                .unwrap_or_else(|| "browser".to_string());
             let _ = mgr.record_access_event(
                 "browser_autofill",
-                format!("Autofilled \"{}\" on {}", item.title, host_label),
+                format!("Autofilled \"{}\" on {}", item.title, page_origin.host),
                 true,
             );
 
@@ -991,7 +1264,21 @@ fn dispatch_inner_action(
 
         "get_totp" => {
             let item_id = inner.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
-            let item = match mgr.get_item_unredacted(item_id) {
+            let page_url = inner
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+
+            if parse_http_origin_inner(page_url, false).is_none() {
+                return json!({
+                    "ok": false,
+                    "error": "ORIGIN_MISMATCH",
+                    "message": "A valid http/https page URL is required to retrieve 2FA codes."
+                });
+            }
+
+            let item = match mgr.get_active_item_unredacted(item_id) {
                 Ok(i) => i,
                 Err(AuthError::RepromptRequired) => {
                     return json!({
@@ -1000,11 +1287,25 @@ fn dispatch_inner_action(
                         "message": "Master Password re-verification required inside IronVault desktop."
                     });
                 }
+                Err(AuthError::Locked | AuthError::TotpRequired) => {
+                    return json!({ "ok": false, "error": "VAULT_LOCKED", "locked": true });
+                }
                 Err(_) => return json!({ "ok": false, "error": "ITEM_NOT_FOUND" }),
             };
             let ItemData::Login(ref l) = item.data else {
                 return json!({ "ok": false, "error": "NO_TOTP" });
             };
+            let matches_any = !l.urls.is_empty()
+                && l.urls
+                    .iter()
+                    .any(|u| match_url_domain(page_url, u).is_some());
+            if !matches_any {
+                return json!({
+                    "ok": false,
+                    "error": "ORIGIN_MISMATCH",
+                    "message": "Refused 2FA autofill because the active page domain does not match this login's saved URLs."
+                });
+            }
             let Some(secret) = l.totp_secret.as_deref().filter(|s| !s.trim().is_empty()) else {
                 return json!({ "ok": false, "error": "NO_TOTP" });
             };
@@ -1055,7 +1356,7 @@ fn dispatch_inner_action(
 
         "get_card_secret" => {
             let item_id = inner.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
-            let item = match mgr.get_item_unredacted(item_id) {
+            let item = match mgr.get_active_item_unredacted(item_id) {
                 Ok(i) => i,
                 Err(AuthError::RepromptRequired) => {
                     return json!({
@@ -1063,6 +1364,9 @@ fn dispatch_inner_action(
                         "error": "REPROMPT_REQUIRED",
                         "message": "Master Password re-verification required inside IronVault desktop."
                     });
+                }
+                Err(AuthError::Locked | AuthError::TotpRequired) => {
+                    return json!({ "ok": false, "error": "VAULT_LOCKED", "locked": true });
                 }
                 Err(_) => return json!({ "ok": false, "error": "ITEM_NOT_FOUND" }),
             };
@@ -1111,7 +1415,7 @@ fn dispatch_inner_action(
 
         "get_identity_secret" => {
             let item_id = inner.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
-            let item = match mgr.get_item_unredacted(item_id) {
+            let item = match mgr.get_active_item_unredacted(item_id) {
                 Ok(i) => i,
                 Err(AuthError::RepromptRequired) => {
                     return json!({
@@ -1119,6 +1423,9 @@ fn dispatch_inner_action(
                         "error": "REPROMPT_REQUIRED",
                         "message": "Master Password re-verification required inside IronVault desktop."
                     });
+                }
+                Err(AuthError::Locked | AuthError::TotpRequired) => {
+                    return json!({ "ok": false, "error": "VAULT_LOCKED", "locked": true });
                 }
                 Err(_) => return json!({ "ok": false, "error": "ITEM_NOT_FOUND" }),
             };
@@ -1161,7 +1468,10 @@ fn dispatch_inner_action(
                     .unwrap_or("")
                     .to_string(),
             );
-            if password.is_empty() || parse_http_origin(page_url).is_none() {
+            let Some(page_origin) = parse_http_origin_inner(page_url, false) else {
+                return json!({ "ok": true, "mode": "ignore" });
+            };
+            if password.is_empty() {
                 return json!({ "ok": true, "mode": "ignore" });
             }
 
@@ -1169,7 +1479,12 @@ fn dispatch_inner_action(
                 return json!({ "ok": false, "error": "VAULT_LOCKED", "locked": true });
             };
 
-            let mut update_candidate: Option<(String, String)> = None;
+            // Scan ALL matching items first:
+            // - Never compare passwords against reprompt:true items (prevents password-guessing oracle)
+            // - Prefer `unchanged` across all matches before proposing `update`
+            // - Prefer `exact_host` (100) over `base_domain` (70) to prevent cross-subdomain overwrite!
+            let mut best_update: Option<(u32, String, String)> = None;
+            let mut matched_protected = false;
             for item in &s.payload.items {
                 if item.deleted_at.is_some() {
                     continue;
@@ -1177,28 +1492,35 @@ fn dispatch_inner_action(
                 let ItemData::Login(ref l) = item.data else {
                     continue;
                 };
-                let url_matches = l
+                let best_url_score = l
                     .urls
                     .iter()
-                    .any(|u| match_url_domain(page_url, u).is_some());
-                if !url_matches {
+                    .filter_map(|u| match_url_domain(page_url, u).map(|(_, sc)| sc))
+                    .max();
+                let Some(score) = best_url_score else {
                     continue;
-                }
-                let user_matches = if username.is_empty() {
-                    false
-                } else {
-                    l.username.trim().eq_ignore_ascii_case(username)
                 };
+                let user_matches = !username.is_empty()
+                    && l.username.trim().eq_ignore_ascii_case(username);
                 if user_matches {
+                    if item.reprompt {
+                        matched_protected = true;
+                        continue;
+                    }
                     if l.password == *password {
                         return json!({ "ok": true, "mode": "unchanged" });
                     }
-                    update_candidate = Some((item.id.clone(), item.title.clone()));
-                    break;
+                    if best_update.as_ref().map(|(sc, _, _)| score > *sc).unwrap_or(true) {
+                        best_update = Some((score, item.id.clone(), item.title.clone()));
+                    }
                 }
             }
 
-            if let Some((existing_id, existing_title)) = update_candidate {
+            if matched_protected && best_update.is_none() {
+                return json!({ "ok": true, "mode": "ignore" });
+            }
+
+            if let Some((_, existing_id, existing_title)) = best_update {
                 json!({
                     "ok": true,
                     "mode": "update",
@@ -1206,13 +1528,10 @@ fn dispatch_inner_action(
                     "existing_title": existing_title
                 })
             } else {
-                let suggested_title = parse_http_origin(page_url)
-                    .map(|o| o.host)
-                    .unwrap_or_else(|| "New Login".to_string());
                 json!({
                     "ok": true,
                     "mode": "new",
-                    "suggested_title": suggested_title
+                    "suggested_title": page_origin.host
                 })
             }
         }
@@ -1244,16 +1563,19 @@ fn dispatch_inner_action(
                 .to_string();
             let update_item_id = inner.get("update_item_id").and_then(|v| v.as_str());
 
-            let Some(origin) = parse_http_origin(page_url) else {
+            let Some(origin) = parse_http_origin_inner(page_url, false) else {
                 return json!({ "ok": false, "error": "INVALID_URL" });
             };
+            let clean_url = sanitize_url_for_storage(page_url).unwrap_or_else(|| {
+                format!("{}://{}", origin.scheme, origin.host)
+            });
             if password.is_empty() {
                 return json!({ "ok": false, "error": "EMPTY_PASSWORD" });
             }
 
             let now = Utc::now().to_rfc3339();
             if let Some(target_id) = update_item_id.filter(|s| !s.is_empty()) {
-                let updated_title = {
+                let (prev_snapshot, updated_title) = {
                     let VaultState::Unlocked(ref mut s) = mgr.state else {
                         return json!({ "ok": false, "error": "VAULT_LOCKED", "locked": true });
                     };
@@ -1272,7 +1594,20 @@ fn dispatch_inner_action(
                             "message": "Protected items cannot be overwritten directly from the browser extension."
                         });
                     }
+                    let prev_snapshot = item.clone();
                     if let ItemData::Login(ref mut l) = item.data {
+                        // Prevent cross-domain URL injection on update_item_id!
+                        let domain_ok = !l.urls.is_empty()
+                            && l.urls
+                                .iter()
+                                .any(|u| match_url_domain(page_url, u).is_some());
+                        if !domain_ok {
+                            return json!({
+                                "ok": false,
+                                "error": "ORIGIN_MISMATCH",
+                                "message": "Cannot update login because the page domain does not match the target item."
+                            });
+                        }
                         if l.password != *password {
                             if !l.password.is_empty() {
                                 l.password_history.insert(
@@ -1290,16 +1625,22 @@ fn dispatch_inner_action(
                         if !username.is_empty() {
                             l.username = username;
                         }
-                        if !l.urls.iter().any(|u| u == page_url) {
-                            l.urls.push(page_url.to_string());
+                        if !l.urls.iter().any(|u| u.eq_ignore_ascii_case(&clean_url)) {
+                            l.urls.push(clean_url.clone());
                         }
                     } else {
                         return json!({ "ok": false, "error": "NOT_A_LOGIN" });
                     }
                     item.updated_at = now.clone();
-                    item.title.clone()
+                    (prev_snapshot, item.title.clone())
                 };
                 if let Err(e) = mgr.persist_unlocked_vault() {
+                    // Roll back in-memory mutation on disk failure
+                    if let VaultState::Unlocked(ref mut s) = mgr.state {
+                        if let Some(item) = s.payload.items.iter_mut().find(|i| i.id == target_id) {
+                            *item = prev_snapshot;
+                        }
+                    }
                     return json!({ "ok": false, "error": "SAVE_FAILED", "message": e.to_string() });
                 }
                 let _ = mgr.record_access_event(
@@ -1331,7 +1672,7 @@ fn dispatch_inner_action(
                 data: ItemData::Login(LoginData {
                     username,
                     password: (*password).clone(),
-                    urls: vec![page_url.to_string()],
+                    urls: vec![clean_url],
                     totp_secret: None,
                     notes: String::new(),
                     custom_fields: vec![],
@@ -1409,19 +1750,23 @@ mod win_pipe {
     use std::ffi::c_void;
     use std::fs::File;
     use std::os::windows::io::FromRawHandle;
-    use std::ptr;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY,
         ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
     };
     use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
     };
-    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::Win32::Security::{
+        EqualSid, GetTokenInformation, IsWellKnownSid, TokenUser, WinBuiltinAdministratorsSid,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER,
+    };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
-        PIPE_ACCESS_DUPLEX,
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_SHARE_NONE,
+        OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW,
@@ -1433,9 +1778,97 @@ mod win_pipe {
         RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE,
         REG_SZ,
     };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn strip_win_extended_prefix(p: &Path) -> String {
+        let s = p.to_string_lossy().to_string();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{}", rest)
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            s
+        }
+    }
+
+    fn query_current_token_user_buf() -> Result<Vec<u8>, BrowserBridgeError> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(|_| {
+                BrowserBridgeError::Io(io::Error::last_os_error())
+            })?;
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+            if needed == 0 {
+                let _ = CloseHandle(token);
+                return Err(BrowserBridgeError::Io(io::Error::last_os_error()));
+            }
+            let mut buf = vec![0u8; needed as usize];
+            let ok = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                needed,
+                &mut needed,
+            );
+            let _ = CloseHandle(token);
+            ok.map_err(|_| BrowserBridgeError::Io(io::Error::last_os_error()))?;
+            Ok(buf)
+        }
+    }
+
+    /// Reads the current process token's immutable Windows User SID string (e.g. `S-1-5-21-...`).
+    pub fn current_user_sid_string() -> Result<String, BrowserBridgeError> {
+        let buf = query_current_token_user_buf()?;
+        unsafe {
+            let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut sid_pwstr = PWSTR::null();
+            ConvertSidToStringSidW(token_user.User.Sid, &mut sid_pwstr)
+                .map_err(|_| BrowserBridgeError::Io(io::Error::last_os_error()))?;
+            let s = sid_pwstr
+                .to_string()
+                .map_err(|_| BrowserBridgeError::Registry("Invalid SID UTF-16".into()));
+            if !sid_pwstr.0.is_null() {
+                let _ = LocalFree(HLOCAL(sid_pwstr.0 as *mut c_void));
+            }
+            s
+        }
+    }
+
+    fn verify_pipe_owner_sid(handle: HANDLE) -> Result<(), BrowserBridgeError> {
+        let user_buf = query_current_token_user_buf()?;
+        unsafe {
+            let my_sid = (*(user_buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+            let mut owner_sid = PSID::default();
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            let status = GetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(&mut owner_sid),
+                None,
+                None,
+                None,
+                Some(&mut sd),
+            );
+            let allowed = if status.is_ok() && !owner_sid.0.is_null() {
+                EqualSid(owner_sid, my_sid).is_ok()
+                    || IsWellKnownSid(owner_sid, WinBuiltinAdministratorsSid).as_bool()
+            } else {
+                false
+            };
+            if !sd.0.is_null() {
+                let _ = LocalFree(HLOCAL(sd.0));
+            }
+            if !allowed {
+                return Err(BrowserBridgeError::NotRunning);
+            }
+            Ok(())
+        }
     }
 
     struct OwnerSecurityDescriptor {
@@ -1443,23 +1876,23 @@ mod win_pipe {
     }
 
     impl OwnerSecurityDescriptor {
-        fn new() -> Option<Self> {
-            // SDDL: Allow Generic All (GA) ONLY to Owner (OW) — blocks all other local users
-            let sddl = to_wide("D:(A;;GA;;;OW)");
+        /// Fail-closed protected DACL granting Generic All strictly to the current Windows user SID
+        /// (works cleanly even if IronVault is elevated as Administrator while browser is unelevated).
+        fn new() -> Result<Self, BrowserBridgeError> {
+            let sid = current_user_sid_string()?;
+            let sddl = to_wide(&format!("D:P(A;;GA;;;{})", sid));
             let mut sd = PSECURITY_DESCRIPTOR::default();
             unsafe {
-                if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
                     PCWSTR(sddl.as_ptr()),
                     SDDL_REVISION_1,
                     &mut sd,
                     None,
                 )
-                .is_ok()
-                {
-                    Some(Self { sd })
-                } else {
-                    None
-                }
+                .map_err(|_| {
+                    BrowserBridgeError::Registry("Failed to construct fail-closed pipe DACL".into())
+                })?;
+                Ok(Self { sd })
             }
         }
     }
@@ -1474,30 +1907,35 @@ mod win_pipe {
         }
     }
 
-    /// Creates a single Named Pipe instance secured with owner-only DACL and `PIPE_REJECT_REMOTE_CLIENTS`.
-    fn create_secure_pipe_instance(pipe_name: &str) -> Result<HANDLE, BrowserBridgeError> {
+    /// Creates a single Named Pipe instance secured with fail-closed user-SID DACL,
+    /// `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_FIRST_PIPE_INSTANCE` on the initial instance.
+    fn create_secure_pipe_instance(
+        pipe_name: &str,
+        first_instance: bool,
+    ) -> Result<HANDLE, BrowserBridgeError> {
         let wide = to_wide(pipe_name);
-        let owner_sd = OwnerSecurityDescriptor::new();
-        let sa_opt = owner_sd.as_ref().map(|osd| SECURITY_ATTRIBUTES {
+        let owner_sd = OwnerSecurityDescriptor::new()?;
+        let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: osd.sd.0,
+            lpSecurityDescriptor: owner_sd.sd.0,
             bInheritHandle: false.into(),
-        });
-        let sa_ptr = sa_opt
-            .as_ref()
-            .map(|sa| sa as *const SECURITY_ATTRIBUTES)
-            .unwrap_or(ptr::null());
+        };
+        let open_mode = if first_instance {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            PIPE_ACCESS_DUPLEX
+        };
 
         unsafe {
             let handle = CreateNamedPipeW(
                 PCWSTR(wide.as_ptr()),
-                PIPE_ACCESS_DUPLEX,
+                open_mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 65536,
                 65536,
                 0,
-                if sa_ptr.is_null() { None } else { Some(sa_ptr) },
+                Some(&sa),
             );
             if handle == INVALID_HANDLE_VALUE {
                 return Err(BrowserBridgeError::Io(io::Error::last_os_error()));
@@ -1506,73 +1944,105 @@ mod win_pipe {
         }
     }
 
-    /// Spawns the multi-client Windows Named Pipe server loop on a background thread.
+    struct ActiveClientGuard(Arc<AtomicUsize>);
+    impl Drop for ActiveClientGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Spawns the bounded multi-client Windows Named Pipe server loop on a background thread.
     pub fn spawn_named_pipe_server(
         pipe_name: String,
         vault: Arc<Mutex<VaultManager>>,
         bridge: Arc<Mutex<BrowserBridgeState>>,
         callbacks: BridgeCallbacks,
     ) {
-        thread::spawn(move || loop {
-            let handle = match create_secure_pipe_instance(&pipe_name) {
-                Ok(h) => h,
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(500));
+        let active_clients = Arc::new(AtomicUsize::new(0));
+        thread::spawn(move || {
+            let mut is_first = true;
+            loop {
+                let handle = match create_secure_pipe_instance(&pipe_name, is_first) {
+                    Ok(h) => {
+                        is_first = false;
+                        h
+                    }
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(500));
+                        continue;
+                    }
+                };
+
+                let connected = unsafe {
+                    match ConnectNamedPipe(handle, None) {
+                        Ok(()) => true,
+                        Err(_) => GetLastError() == ERROR_PIPE_CONNECTED,
+                    }
+                };
+
+                if !connected {
+                    unsafe {
+                        let _ = CloseHandle(handle);
+                    }
                     continue;
                 }
-            };
 
-            let connected = unsafe {
-                match ConnectNamedPipe(handle, None) {
-                    Ok(()) => true,
-                    Err(_) => GetLastError() == ERROR_PIPE_CONNECTED,
+                // Cap concurrent worker threads to prevent connection-flood DoS
+                if active_clients.fetch_add(1, Ordering::SeqCst) >= MAX_CONCURRENT_PIPE_CLIENTS {
+                    active_clients.fetch_sub(1, Ordering::SeqCst);
+                    unsafe {
+                        let _ = DisconnectNamedPipe(handle);
+                        let _ = CloseHandle(handle);
+                    }
+                    continue;
                 }
-            };
 
-            if !connected {
-                unsafe {
-                    let _ = CloseHandle(handle);
-                }
-                continue;
-            }
+                let raw_handle = handle.0 as usize;
+                let vault_c = Arc::clone(&vault);
+                let bridge_c = Arc::clone(&bridge);
+                let cb_c = callbacks.clone();
+                let clients_c = Arc::clone(&active_clients);
 
-            let raw_handle = handle.0 as usize;
-            let vault_c = Arc::clone(&vault);
-            let bridge_c = Arc::clone(&bridge);
-            let cb_c = callbacks.clone();
+                thread::spawn(move || {
+                    let _client_guard = ActiveClientGuard(clients_c);
+                    // SAFETY: `raw_handle` is a valid, exclusively owned Win32 HANDLE
+                    let mut stream = unsafe { File::from_raw_handle(raw_handle as *mut c_void) };
+                    loop {
+                        let req_bytes = match read_framed_message(&mut stream) {
+                            Ok(Some(b)) => Zeroizing::new(b),
+                            Ok(None) => break,
+                            Err(BrowserBridgeError::Io(ref e))
+                                if e.raw_os_error() == Some(ERROR_BROKEN_PIPE.0 as i32) =>
+                            {
+                                break;
+                            }
+                            Err(_) => break,
+                        };
 
-            thread::spawn(move || {
-                // SAFETY: `raw_handle` is a valid, exclusively owned Win32 HANDLE
-                let mut stream = unsafe { File::from_raw_handle(raw_handle as *mut c_void) };
-                loop {
-                    let req_bytes = match read_framed_message(&mut stream) {
-                        Ok(Some(b)) => b,
-                        Ok(None) => break,
-                        Err(BrowserBridgeError::Io(ref e))
-                            if e.raw_os_error() == Some(ERROR_BROKEN_PIPE.0 as i32) =>
-                        {
+                        let resp_val = handle_bridge_request(&req_bytes, &vault_c, &bridge_c, &cb_c);
+                        let resp_bytes = Zeroizing::new(serde_json::to_vec(&resp_val).unwrap_or_else(|_| {
+                            br#"{"ok":false,"error":"SERIALIZE_ERROR"}"#.to_vec()
+                        }));
+                        let frame_to_send: &[u8] = if resp_bytes.len() > MAX_FRAME_BYTES {
+                            br#"{"ok":false,"error":"RESPONSE_TOO_LARGE","message":"Response exceeded 1 MiB Native Messaging limit"}"#
+                        } else {
+                            &resp_bytes
+                        };
+                        if write_framed_message(&mut stream, frame_to_send).is_err() {
                             break;
                         }
-                        Err(_) => break,
-                    };
-
-                    let resp_val = handle_bridge_request(&req_bytes, &vault_c, &bridge_c, &cb_c);
-                    let resp_bytes = serde_json::to_vec(&resp_val).unwrap_or_else(|_| {
-                        br#"{"ok":false,"error":"SERIALIZE_ERROR"}"#.to_vec()
-                    });
-                    if write_framed_message(&mut stream, &resp_bytes).is_err() {
-                        break;
                     }
-                }
-                unsafe {
-                    let _ = DisconnectNamedPipe(HANDLE(raw_handle as *mut c_void));
-                }
-                // `stream` drops here and closes `raw_handle`
-            });
+                    unsafe {
+                        let _ = DisconnectNamedPipe(HANDLE(raw_handle as *mut c_void));
+                    }
+                    // `stream` drops here and closes `raw_handle`
+                });
+            }
         });
     }
 
-    /// Connects a Native Messaging proxy (or test client) to IronVault's Windows Named Pipe.
+    /// Connects a Native Messaging proxy (or test client) to IronVault's Windows Named Pipe
+    /// and verifies the pipe server owner SID (defending against same-machine pipe squatting).
     pub fn connect_to_pipe(pipe_name: &str) -> Result<File, BrowserBridgeError> {
         let wide = to_wide(pipe_name);
         for _ in 0..8 {
@@ -1587,7 +2057,11 @@ mod win_pipe {
                     None,
                 ) {
                     Ok(h) if h != INVALID_HANDLE_VALUE => {
-                        return Ok(File::from_raw_handle(h.0 as *mut c_void));
+                        if verify_pipe_owner_sid(h).is_err() {
+                            let _ = CloseHandle(h);
+                            return Err(BrowserBridgeError::NotRunning);
+                        }
+                        return Ok(File::from_raw_handle(h.0));
                     }
                     _ => {
                         let err = GetLastError();
@@ -1603,23 +2077,61 @@ mod win_pipe {
         Err(BrowserBridgeError::NotRunning)
     }
 
-    pub fn run_native_messaging_proxy(pipe_name: &str) -> i32 {
+    pub fn run_native_messaging_proxy(
+        pipe_name: &str,
+        verified_ext_id: Option<&str>,
+    ) -> i32 {
         let mut stdin = io::stdin().lock();
         let mut stdout = io::stdout().lock();
         let mut pipe_conn: Option<File> = None;
 
-        while let Ok(Some(req_bytes)) = read_framed_message(&mut stdin) {
+        while let Ok(Some(raw_req)) = read_framed_message(&mut stdin) {
+            // For pair_request, inject OS/browser-verified extension ID from argv so UI shows true identity
+            let req_bytes = if let Some(ver_id) = verified_ext_id {
+                if let Ok(mut v) = serde_json::from_slice::<Value>(&raw_req) {
+                    if v.get("op").and_then(|o| o.as_str()) == Some("pair_request") {
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert(
+                                "verified_extension_id".to_string(),
+                                Value::String(ver_id.to_string()),
+                            );
+                        }
+                        serde_json::to_vec(&v).unwrap_or(raw_req)
+                    } else {
+                        raw_req
+                    }
+                } else {
+                    raw_req
+                }
+            } else {
+                raw_req
+            };
+
             if pipe_conn.is_none() {
                 pipe_conn = connect_to_pipe(pipe_name).ok();
             }
 
+            let not_running = || {
+                serde_json::to_vec(&json!({
+                    "ok": false,
+                    "error": "IRONVAULT_NOT_RUNNING",
+                    "message": "IronVault desktop app is not running. Launch IronVault to connect."
+                }))
+                .unwrap()
+            };
+
             let resp_bytes = if let Some(ref mut pipe) = pipe_conn {
-                match write_framed_message(pipe, &req_bytes)
-                    .and_then(|_| read_framed_message(pipe))
-                {
-                    Ok(Some(b)) => b,
-                    _ => {
-                        // Pipe closed (e.g. IronVault restarted); try one reconnect
+                // Only reconnect-and-retry if the WRITE failed (stale handle); NEVER retry after
+                // a successful write whose read failed, as that could trip REPLAY_DETECTED!
+                match write_framed_message(pipe, &req_bytes) {
+                    Ok(()) => match read_framed_message(pipe) {
+                        Ok(Some(b)) => b,
+                        _ => {
+                            pipe_conn = None;
+                            not_running()
+                        }
+                    },
+                    Err(_) => {
                         pipe_conn = connect_to_pipe(pipe_name).ok();
                         if let Some(ref mut pipe2) = pipe_conn {
                             match write_framed_message(pipe2, &req_bytes)
@@ -1628,31 +2140,16 @@ mod win_pipe {
                                 Ok(Some(b)) => b,
                                 _ => {
                                     pipe_conn = None;
-                                    serde_json::to_vec(&json!({
-                                        "ok": false,
-                                        "error": "IRONVAULT_NOT_RUNNING",
-                                        "message": "IronVault desktop app is not running. Launch IronVault to connect."
-                                    }))
-                                    .unwrap()
+                                    not_running()
                                 }
                             }
                         } else {
-                            serde_json::to_vec(&json!({
-                                "ok": false,
-                                "error": "IRONVAULT_NOT_RUNNING",
-                                "message": "IronVault desktop app is not running. Launch IronVault to connect."
-                            }))
-                            .unwrap()
+                            not_running()
                         }
                     }
                 }
             } else {
-                serde_json::to_vec(&json!({
-                    "ok": false,
-                    "error": "IRONVAULT_NOT_RUNNING",
-                    "message": "IronVault desktop app is not running. Launch IronVault to connect."
-                }))
-                .unwrap()
+                not_running()
             };
 
             if write_framed_message(&mut stdout, &resp_bytes).is_err() {
@@ -1739,7 +2236,8 @@ mod win_pipe {
                 let _ = RegCloseKey(hkey);
                 return None;
             }
-            let mut buf = vec![0u16; (buf_bytes as usize + 1) / 2];
+            // Allocate +1 trailing NUL u16 so non-NUL-terminated REG_SZ data can NEVER over-read heap!
+            let mut buf = vec![0u16; (buf_bytes as usize).div_ceil(2) + 1];
             let res2 = RegQueryValueExW(
                 hkey,
                 PCWSTR::null(),
@@ -1752,8 +2250,10 @@ mod win_pipe {
             if res2.is_err() {
                 return None;
             }
-            let s = PWSTR(buf.as_mut_ptr()).to_string().ok()?;
-            Some(s)
+            let valid_u16s = ((buf_bytes as usize) / 2).min(buf.len().saturating_sub(1));
+            let slice = &buf[..valid_u16s];
+            let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+            Some(String::from_utf16_lossy(&slice[..nul_pos]))
         }
     }
 
@@ -1784,11 +2284,12 @@ mod win_pipe {
         let mut allowed_origins = vec![format!("chrome-extension://{}/", DEFAULT_CHROMIUM_EXT_ID)];
         let mut clean_extras = Vec::new();
         for raw_id in extra_chromium_ids {
-            let trimmed = raw_id
-                .trim()
+            // Lowercase BEFORE stripping `chrome-extension://` so uppercase prefixes work!
+            let lowered = raw_id.trim().to_ascii_lowercase();
+            let trimmed = lowered
                 .trim_start_matches("chrome-extension://")
                 .trim_end_matches('/')
-                .to_ascii_lowercase();
+                .to_string();
             if trimmed.len() == 32
                 && trimmed.chars().all(|c| ('a'..='p').contains(&c))
                 && trimmed != DEFAULT_CHROMIUM_EXT_ID
@@ -1799,7 +2300,7 @@ mod win_pipe {
             }
         }
 
-        let exe_str = exe_path.to_string_lossy().to_string();
+        let exe_str = strip_win_extended_prefix(exe_path);
 
         let chromium_manifest = json!({
             "name": NATIVE_HOST_NAME,
@@ -1825,8 +2326,8 @@ mod win_pipe {
             serde_json::to_vec_pretty(&firefox_manifest).unwrap(),
         )?;
 
-        let cr_str = chromium_manifest_path.to_string_lossy().to_string();
-        let ff_str = firefox_manifest_path.to_string_lossy().to_string();
+        let cr_str = strip_win_extended_prefix(&chromium_manifest_path);
+        let ff_str = strip_win_extended_prefix(&firefox_manifest_path);
 
         for (browser, reg_path) in REG_PATHS {
             let target = if browser == "firefox" {
@@ -1845,8 +2346,13 @@ mod win_pipe {
             delete_hkcu_key(reg_path);
         }
         let dir = host_manifests_dir();
-        let _ = fs::remove_file(dir.join("ironvault-host-chromium.json"));
-        let _ = fs::remove_file(dir.join("ironvault-host-firefox.json"));
+        for name in ["ironvault-host-chromium.json", "ironvault-host-firefox.json"] {
+            match fs::remove_file(dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(BrowserBridgeError::Io(e)),
+            }
+        }
         Ok(())
     }
 
@@ -1854,13 +2360,31 @@ mod win_pipe {
         let dir = host_manifests_dir();
         let cr_path = dir.join("ironvault-host-chromium.json");
         let ff_path = dir.join("ironvault-host-firefox.json");
-        let cr_str = cr_path.to_string_lossy().to_string();
-        let ff_str = ff_path.to_string_lossy().to_string();
+        let cr_str = strip_win_extended_prefix(&cr_path);
+        let ff_str = strip_win_extended_prefix(&ff_path);
+        let expected_exe = strip_win_extended_prefix(exe_path);
 
-        let check_reg = |key: &str, expected: &str| {
-            read_hkcu_default_value(key)
-                .map(|v| v.eq_ignore_ascii_case(expected) && Path::new(&v).exists())
+        let manifest_points_to_exe = |manifest_path: &Path| -> bool {
+            let Ok(raw) = fs::read_to_string(manifest_path) else {
+                return false;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+                return false;
+            };
+            v.get("path")
+                .and_then(|p| p.as_str())
+                .map(|p| p.eq_ignore_ascii_case(&expected_exe))
                 .unwrap_or(false)
+        };
+
+        let cr_valid = manifest_points_to_exe(&cr_path);
+        let ff_valid = manifest_points_to_exe(&ff_path);
+
+        let check_reg = |key: &str, expected: &str, manifest_ok: bool| {
+            manifest_ok
+                && read_hkcu_default_value(key)
+                    .map(|v| v.eq_ignore_ascii_case(expected))
+                    .unwrap_or(false)
         };
 
         let mut extra_chromium_ids = Vec::new();
@@ -1869,7 +2393,8 @@ mod win_pipe {
                 if let Some(arr) = v.get("allowed_origins").and_then(|a| a.as_array()) {
                     for item in arr {
                         if let Some(s) = item.as_str() {
-                            let id = s
+                            let low = s.to_ascii_lowercase();
+                            let id = low
                                 .trim_start_matches("chrome-extension://")
                                 .trim_end_matches('/')
                                 .to_string();
@@ -1886,13 +2411,13 @@ mod win_pipe {
             host_name: NATIVE_HOST_NAME.to_string(),
             chromium_extension_id: DEFAULT_CHROMIUM_EXT_ID.to_string(),
             firefox_addon_id: FIREFOX_ADDON_ID.to_string(),
-            exe_path: exe_path.to_string_lossy().to_string(),
+            exe_path: expected_exe,
             chromium_manifest_path: cr_str.clone(),
             firefox_manifest_path: ff_str.clone(),
-            chrome_registered: check_reg(REG_PATHS[0].1, &cr_str),
-            edge_registered: check_reg(REG_PATHS[1].1, &cr_str),
-            brave_registered: check_reg(REG_PATHS[2].1, &cr_str),
-            firefox_registered: check_reg(REG_PATHS[3].1, &ff_str),
+            chrome_registered: check_reg(REG_PATHS[0].1, &cr_str, cr_valid),
+            edge_registered: check_reg(REG_PATHS[1].1, &cr_str, cr_valid),
+            brave_registered: check_reg(REG_PATHS[2].1, &cr_str, cr_valid),
+            firefox_registered: check_reg(REG_PATHS[3].1, &ff_str, ff_valid),
             extra_chromium_ids,
         }
     }
@@ -1914,7 +2439,9 @@ pub fn spawn_browser_bridge_server(
 pub fn run_native_messaging_proxy_main() -> i32 {
     #[cfg(windows)]
     {
-        win_pipe::run_native_messaging_proxy(&default_pipe_name())
+        let args: Vec<String> = std::env::args().collect();
+        let verified_ext_id = extract_cli_verified_extension_id(&args);
+        win_pipe::run_native_messaging_proxy(&default_pipe_name(), verified_ext_id.as_deref())
     }
     #[cfg(not(windows))]
     {
@@ -2439,6 +2966,167 @@ mod tests {
         assert_eq!(resp["app"], "IronVault");
         assert_eq!(resp["locked"], false);
         assert_eq!(resp["enabled"], true);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_security_regressions_origin_downgrade_psl_backslash_absdiff_and_trash() {
+        // 1. HTTPS -> HTTP downgrade MUST be rejected (CRIT-14)
+        assert_eq!(
+            match_url_domain("http://github.com/login", "https://github.com/login"),
+            None
+        );
+        // HTTP -> HTTPS upgrade is allowed
+        assert_eq!(
+            match_url_domain("https://github.com/login", "http://github.com/login"),
+            Some(("exact_host", 100))
+        );
+
+        // 2. Multi-tenant Private PSL & ccTLD isolation (CRIT-15)
+        assert_eq!(
+            match_url_domain("https://evil.herokuapp.com/login", "https://victim.herokuapp.com/login"),
+            None
+        );
+        assert_eq!(
+            match_url_domain("https://evil.github.io/login", "https://victim.github.io/login"),
+            None
+        );
+        assert_eq!(
+            match_url_domain("https://evil.com.tw/login", "https://bank.com.tw/login"),
+            None
+        );
+        // Legitimate subdomain under a tenant IS allowed
+        assert_eq!(
+            match_url_domain("https://auth.bank.com.tw/login", "https://bank.com.tw/login"),
+            Some(("base_domain", 70))
+        );
+
+        // 3. Backslash authority confusion, non-HTTP schemes, and localhost default port isolation (HIGH-40)
+        assert_eq!(
+            match_url_domain(r"https://evil.com\@github.com/login", "https://github.com/login"),
+            None
+        );
+        assert_eq!(
+            match_url_domain("mailto:alice@github.com", "https://github.com"),
+            None
+        );
+        assert_eq!(
+            match_url_domain("http://localhost:3000/login", "http://localhost/admin"),
+            None
+        );
+        assert_eq!(
+            match_url_domain("http://[::1]:3000/login", "http://[::1]:8080/login"),
+            None
+        );
+        assert_eq!(
+            match_url_domain("https://github.com/login", "HTTPS://GITHUB.COM/login"),
+            Some(("exact_host", 100))
+        );
+
+        // 4. Live bridge checks: empty URL rejected on get_fill_secret & get_totp, i64::MIN freshness safe, trashed blocked, reprompt oracle blocked
+        let (dir, vault) = make_test_vault_with_browser_enabled("sec_reg");
+        let bridge = Arc::new(Mutex::new(BrowserBridgeState::default()));
+        let cb = BridgeCallbacks::noop();
+
+        let pr = handle_bridge_request(
+            br#"{"op":"pair_request","client_name":"Chrome Sec","browser":"chrome","extension_id":"jbhaijcndmfbikgfbkbbolahdafegefj"}"#,
+            &vault,
+            &bridge,
+            &cb,
+        );
+        let pid = pr["pending_id"].as_str().unwrap().to_string();
+        {
+            let mut mgr = vault.lock().unwrap();
+            bridge.lock().unwrap().approve_pair(&pid, &mut mgr).unwrap();
+        }
+        let poll = handle_bridge_request(
+            serde_json::to_vec(&json!({"op":"pair_poll","pending_id":pid}))
+                .unwrap()
+                .as_slice(),
+            &vault,
+            &bridge,
+            &cb,
+        );
+        let client_id = poll["client_id"].as_str().unwrap().to_string();
+        let key_vec = B64
+            .decode(poll["shared_key_b64"].as_str().unwrap().as_bytes())
+            .unwrap();
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&key_vec);
+
+        // Empty URL MUST be rejected on BOTH get_fill_secret and get_totp (CRIT-13)
+        let empty_fill = send_encrypted(
+            &vault,
+            &bridge,
+            &client_id,
+            &key,
+            json!({"action":"get_fill_secret","item_id":"gh-1","url":""}),
+        );
+        assert_eq!(empty_fill["ok"], false);
+        assert_eq!(empty_fill["error"], "ORIGIN_MISMATCH");
+
+        let empty_totp = send_encrypted(
+            &vault,
+            &bridge,
+            &client_id,
+            &key,
+            json!({"action":"get_totp","item_id":"gh-1"}),
+        );
+        assert_eq!(empty_totp["ok"], false);
+        assert_eq!(empty_totp["error"], "ORIGIN_MISMATCH");
+
+        let valid_totp = send_encrypted(
+            &vault,
+            &bridge,
+            &client_id,
+            &key,
+            json!({"action":"get_totp","item_id":"gh-1","url":"https://github.com/sessions/two-factor"}),
+        );
+        assert_eq!(valid_totp["ok"], true);
+        assert_eq!(valid_totp["code"].as_str().unwrap().len(), 6);
+
+        // i64::MIN timestamp MUST NOT panic or bypass freshness (HIGH-41)
+        let bad_ts_resp = handle_bridge_request(
+            serde_json::to_vec(&json!({
+                "op":"encrypted",
+                "client_id":client_id,
+                "request_id":"req-overflow-test",
+                "timestamp": i64::MIN,
+                "nonce_b64":"AAAAAAAAAAAAAAAA",
+                "ciphertext_b64":"AAAA"
+            }))
+            .unwrap()
+            .as_slice(),
+            &vault,
+            &bridge,
+            &cb,
+        );
+        assert_eq!(bad_ts_resp["ok"], false);
+        assert_eq!(bad_ts_resp["error"], "STALE_TIMESTAMP");
+
+        // Reprompt item in check_save_candidate MUST return "ignore" (no password oracle! HIGH-42)
+        let oracle_chk = send_encrypted(
+            &vault,
+            &bridge,
+            &client_id,
+            &key,
+            json!({"action":"check_save_candidate","url":"https://bank.example.co.uk/signin","username":"rich@example.com","password":"WrongGuessPassword"}),
+        );
+        assert_eq!(oracle_chk["ok"], true);
+        assert_eq!(oracle_chk["mode"], "ignore");
+
+        // Trashed item MUST NOT be retrievable via get_fill_secret (HIGH-42)
+        vault.lock().unwrap().soft_delete_item("gh-1").unwrap();
+        let trashed_fill = send_encrypted(
+            &vault,
+            &bridge,
+            &client_id,
+            &key,
+            json!({"action":"get_fill_secret","item_id":"gh-1","url":"https://github.com/login"}),
+        );
+        assert_eq!(trashed_fill["ok"], false);
+        assert_eq!(trashed_fill["error"], "ITEM_NOT_FOUND");
 
         let _ = fs::remove_dir_all(&dir);
     }

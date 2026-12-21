@@ -80,11 +80,17 @@
   }
 
   async function decryptResponseEnvelope(keyB64, clientId, requestId, resp) {
-    if (!resp || !resp.encrypted) {
-      return resp;
+    if (!resp || resp.encrypted !== true) {
+      throw new Error("Refused unencrypted bridge response");
+    }
+    if (typeof resp.nonce_b64 !== "string" || typeof resp.ciphertext_b64 !== "string") {
+      throw new Error("Malformed encrypted bridge response");
     }
     const key = await importAesKey(keyB64);
     const nonce = b64ToBytes(resp.nonce_b64);
+    if (nonce.length !== 12) {
+      throw new Error("Invalid AES-GCM nonce length (expected 12 bytes)");
+    }
     const ct = b64ToBytes(resp.ciphertext_b64);
     const aad = encoder.encode(`ironvault-browser-resp-v1|${clientId}|${requestId}`);
 

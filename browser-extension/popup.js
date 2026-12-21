@@ -1,4 +1,6 @@
-const ext = typeof browser !== "undefined" ? browser : chrome;
+const IS_FIREFOX_BROWSER_API =
+  typeof browser !== "undefined" && typeof browser.runtime !== "undefined";
+const ext = IS_FIREFOX_BROWSER_API ? browser : chrome;
 
 let activeTab = null;
 let currentViewTab = "logins";
@@ -6,11 +8,60 @@ let cachedOverview = null;
 let cachedCards = null;
 let cachedIdentities = null;
 let pairPollTimer = null;
+let pairPollGeneration = 0;
+let renderSeq = 0;
+let clipboardClearTimer = null;
+let lastCopiedSecret = null;
+
+function callApi(apiObj, methodName, ...args) {
+  return new Promise((resolve, reject) => {
+    try {
+      const fn = apiObj && apiObj[methodName];
+      if (typeof fn !== "function") {
+        reject(new Error(`API ${methodName} unavailable`));
+        return;
+      }
+      if (IS_FIREFOX_BROWSER_API) {
+        Promise.resolve(fn.apply(apiObj, args)).then(resolve, reject);
+        return;
+      }
+      let settled = false;
+      const ret = fn.apply(apiObj, [
+        ...args,
+        (res) => {
+          if (settled) return;
+          settled = true;
+          const err = ext.runtime && ext.runtime.lastError;
+          if (err) reject(new Error(err.message || String(err)));
+          else resolve(res);
+        },
+      ]);
+      if (ret && typeof ret.then === "function") {
+        ret.then(
+          (res) => {
+            if (!settled) {
+              settled = true;
+              resolve(res);
+            }
+          },
+          (err) => {
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+          },
+        );
+      }
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
 
 function sendBg(msg) {
-  return new Promise((resolve) => {
-    ext.runtime.sendMessage(msg, (resp) => resolve(resp || { ok: false }));
-  });
+  return callApi(ext.runtime, "sendMessage", msg)
+    .then((resp) => resp || { ok: false })
+    .catch((e) => ({ ok: false, error: "SEND_FAILED", message: (e && e.message) || String(e) }));
 }
 
 function showToast(text, isError = false) {
@@ -29,50 +80,110 @@ function setPill(text, tone) {
   pill.className = `pill pill-${tone}`;
 }
 
-function esc(str) {
-  const div = document.createElement("div");
-  div.textContent = str == null ? "" : String(str);
-  return div.innerHTML;
+function resetSubtitle() {
+  const sub = document.getElementById("host-subtitle");
+  if (sub) sub.textContent = "Offline Native Bridge";
 }
 
-async function copyText(text, label) {
+function esc(str) {
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatTotpCode(code) {
+  const s = String(code || "").replace(/\s+/g, "");
+  if (s.length === 8) return `${s.slice(0, 4)} ${s.slice(4)}`;
+  if (s.length === 6) return `${s.slice(0, 3)} ${s.slice(3)}`;
+  if (s.length > 4) {
+    const mid = Math.floor(s.length / 2);
+    return `${s.slice(0, mid)} ${s.slice(mid)}`;
+  }
+  return s;
+}
+
+async function copyText(text, label, isSecret = true) {
+  if (!text) {
+    showToast(`Nothing to copy for ${label}`, true);
+    return;
+  }
   try {
     await navigator.clipboard.writeText(text);
-    showToast(`Copied ${label}`);
+    showToast(isSecret ? `Copied ${label} (auto-clears in 20s)` : `Copied ${label}`);
+    if (isSecret) {
+      lastCopiedSecret = text;
+      clearTimeout(clipboardClearTimer);
+      clipboardClearTimer = setTimeout(async () => {
+        try {
+          if (lastCopiedSecret !== null) {
+            const cur = await navigator.clipboard.readText().catch(() => null);
+            if (cur === null || cur === lastCopiedSecret) {
+              await navigator.clipboard.writeText("");
+            }
+          }
+        } catch {}
+        lastCopiedSecret = null;
+      }, 20000);
+    }
   } catch {
     showToast(`Could not copy ${label}`, true);
   }
 }
 
 async function getCurrentTab() {
-  return new Promise((resolve) => {
-    ext.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      resolve((tabs && tabs[0]) || null);
-    });
-  });
+  try {
+    const tabs = await callApi(ext.tabs, "query", { active: true, currentWindow: true });
+    return (tabs && tabs[0]) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function hasHostPermissions() {
+  if (!ext.permissions || typeof ext.permissions.contains !== "function") return true;
+  try {
+    return await callApi(ext.permissions, "contains", { origins: ["http://*/*", "https://*/*"] });
+  } catch {
+    return true;
+  }
 }
 
 function stopPairPolling() {
-  if (pairPollTimer) {
-    clearInterval(pairPollTimer);
+  pairPollGeneration++;
+  if (pairPollTimer !== null) {
+    clearTimeout(pairPollTimer);
     pairPollTimer = null;
   }
 }
 
 function renderNotRunning(overview) {
-  setPill("Disconnected", "warn");
+  resetSubtitle();
+  const isPairingErr = overview && overview.state === "pairing_error";
+  setPill(isPairingErr ? "Session Reset Needed" : "Disconnected", "warn");
   const app = document.getElementById("app");
   app.innerHTML = `
     <div class="state-card">
-      <div class="state-title">IronVault Desktop Not Connected</div>
+      <div class="state-title">${isPairingErr ? "Extension Pairing Out of Sync" : "IronVault Desktop Not Connected"}</div>
       <div class="state-desc">${esc(overview.message || "Launch IronVault desktop and click Register Browser Hosts in Settings.")}</div>
-      <button class="btn btn-primary" id="btn-retry">Retry Connection</button>
+      <div class="actions" style="justify-content:center;flex-wrap:wrap;">
+        <button class="btn btn-primary" id="btn-retry">Retry Connection</button>
+        <button class="btn" id="btn-reset-pair">Reset &amp; Re-Pair</button>
+      </div>
     </div>
   `;
   document.getElementById("btn-retry").onclick = () => void boot();
+  document.getElementById("btn-reset-pair").onclick = async () => {
+    await sendBg({ type: "unpair_local" });
+    showToast("Pairing cleared — ready to re-pair");
+    void boot();
+  };
 }
 
 function renderDisabled() {
+  resetSubtitle();
   setPill("Bridge OFF", "warn");
   const app = document.getElementById("app");
   app.innerHTML = `
@@ -88,6 +199,7 @@ function renderDisabled() {
 }
 
 function renderLocked() {
+  resetSubtitle();
   setPill("Locked", "warn");
   const app = document.getElementById("app");
   app.innerHTML = `
@@ -107,6 +219,7 @@ function renderLocked() {
 }
 
 function renderUnpaired(activePairing) {
+  resetSubtitle();
   setPill("Not Paired", "warn");
   const app = document.getElementById("app");
   if (activePairing && activePairing.status === "pending") {
@@ -116,21 +229,38 @@ function renderUnpaired(activePairing) {
         <div class="state-desc">Confirm that this 6-digit code matches the popup inside IronVault Desktop, then click <strong>Approve Pairing</strong>:</div>
         <div class="code-box">${esc(activePairing.verification_code)}</div>
         <div class="state-desc">Waiting for approval over offline Windows pipe…</div>
+        <div class="actions" style="justify-content:center;margin-top:8px;">
+          <button class="btn" id="btn-cancel-pair">Cancel</button>
+        </div>
       </div>
     `;
+    document.getElementById("btn-cancel-pair").onclick = async () => {
+      stopPairPolling();
+      await sendBg({ type: "unpair_local" });
+      void boot();
+    };
+
     stopPairPolling();
-    pairPollTimer = setInterval(async () => {
+    const myGen = pairPollGeneration;
+    const pollStep = async () => {
+      if (myGen !== pairPollGeneration) return;
       const p = await sendBg({ type: "poll_pairing" });
-      if (p.status === "approved") {
+      if (myGen !== pairPollGeneration) return;
+      if (p && p.status === "approved") {
         stopPairPolling();
         showToast("Paired with IronVault!");
         void boot();
-      } else if (p.status === "denied" || p.status === "expired") {
-        stopPairPolling();
-        showToast(p.status === "denied" ? "Pairing denied" : "Pairing expired", true);
-        void boot();
+        return;
       }
-    }, 1000);
+      if (!p || !p.status || p.status === "denied" || p.status === "expired") {
+        stopPairPolling();
+        showToast(p && p.status === "denied" ? "Pairing denied" : "Pairing expired", true);
+        void boot();
+        return;
+      }
+      pairPollTimer = setTimeout(() => void pollStep(), 1000);
+    };
+    pairPollTimer = setTimeout(() => void pollStep(), 1000);
     return;
   }
 
@@ -141,9 +271,15 @@ function renderUnpaired(activePairing) {
       <button class="btn btn-primary" id="btn-pair">Pair with IronVault</button>
     </div>
   `;
-  document.getElementById("btn-pair").onclick = async () => {
+  const pairBtn = document.getElementById("btn-pair");
+  pairBtn.onclick = async () => {
+    if (pairBtn.disabled) return;
+    pairBtn.disabled = true;
+    pairBtn.textContent = "Requesting…";
     const resp = await sendBg({ type: "start_pairing" });
     if (!resp || !resp.ok) {
+      pairBtn.disabled = false;
+      pairBtn.textContent = "Pair with IronVault";
       showToast((resp && resp.message) || "Could not start pairing", true);
       return;
     }
@@ -156,6 +292,7 @@ function renderUnpaired(activePairing) {
 }
 
 async function renderUnlocked() {
+  const mySeq = ++renderSeq;
   setPill("Offline Pipe • OK", "ok");
   const app = document.getElementById("app");
   const hostLabel = (() => {
@@ -167,7 +304,22 @@ async function renderUnlocked() {
   })();
   document.getElementById("host-subtitle").textContent = hostLabel || "Offline Native Bridge";
 
+  const needsHostPerm = !(await hasHostPermissions());
+  if (mySeq !== renderSeq) return;
+
   let html = "";
+
+  if (needsHostPerm) {
+    html += `
+      <div class="save-banner">
+        <div class="item-title">Site Access Required for Autofill</div>
+        <div class="item-sub">Firefox requires explicit permission before IronVault can autofill web pages.</div>
+        <div class="actions">
+          <button class="btn btn-primary" id="btn-grant-hosts">Grant Site Access</button>
+        </div>
+      </div>
+    `;
+  }
 
   if (cachedOverview.pending_save) {
     const ps = cachedOverview.pending_save;
@@ -192,9 +344,37 @@ async function renderUnlocked() {
       <button class="tab-btn ${currentViewTab === "generator" ? "active" : ""}" data-tab="generator">Gen</button>
     </div>
     <div id="tab-content" class="item-list"></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+      <button class="btn" id="btn-unpair-footer" style="font-size:10px;opacity:0.75;">Unpair Extension</button>
+    </div>
   `;
 
   app.innerHTML = html;
+
+  const grantBtn = document.getElementById("btn-grant-hosts");
+  if (grantBtn) {
+    grantBtn.onclick = async () => {
+      try {
+        const granted = await callApi(ext.permissions, "request", {
+          origins: ["http://*/*", "https://*/*"],
+        });
+        if (granted) {
+          showToast("Site access granted — reload tab to autofill");
+          void renderUnlocked();
+        } else {
+          showToast("Site access was not granted", true);
+        }
+      } catch (e) {
+        showToast("Permission request failed: " + String(e), true);
+      }
+    };
+  }
+
+  document.getElementById("btn-unpair-footer").onclick = async () => {
+    await sendBg({ type: "unpair_local" });
+    showToast("Extension unpaired");
+    void boot();
+  };
 
   if (cachedOverview.pending_save) {
     document.getElementById("btn-save-pending").onclick = async () => {
@@ -270,30 +450,49 @@ async function renderUnlocked() {
             tabUrl: activeTab ? activeTab.url : "",
           });
           if (r && r.ok) {
-            showToast(r.has_totp ? "Filled login & 2FA code" : "Filled login");
+            if (r.filled > 0) {
+              showToast(r.filled_totp > 0 ? "Filled login & 2FA code" : "Filled login");
+            } else {
+              showToast("No visible login form found on this page", true);
+            }
           } else {
+            if (r && r.error === "VAULT_LOCKED") void boot();
             showToast((r && r.message) || "Autofill blocked", true);
           }
-        } else if (act === "copy-user" || act === "copy-pass") {
+        } else if (act === "copy-user") {
+          const match = list.find((m) => m.id === itemId);
+          if (match && match.username) {
+            await copyText(match.username, "Username", false);
+          } else {
+            showToast("No username stored for this item", true);
+          }
+        } else if (act === "copy-pass") {
           const r = await sendBg({
             type: "get_fill_secret_for_copy",
             item_id: itemId,
+            tabId: activeTab ? activeTab.id : null,
             tabUrl: activeTab ? activeTab.url : "",
           });
           if (!r || !r.ok) {
+            if (r && r.error === "VAULT_LOCKED") void boot();
             showToast((r && r.message) || "Access denied", true);
             return;
           }
-          await copyText(act === "copy-user" ? r.username : r.password, act === "copy-user" ? "Username" : "Password");
+          await copyText(r.password, "Password", true);
         } else if (act === "totp") {
           const r = await sendBg({
             type: "fill_totp",
             item_id: itemId,
             tabId: activeTab ? activeTab.id : null,
+            tabUrl: activeTab ? activeTab.url : "",
           });
           if (r && r.ok && r.code) {
-            await copyText(r.code, `2FA Code (${r.code.slice(0, 3)} ${r.code.slice(3)})`);
+            const label = r.filled > 0
+              ? `2FA filled & copied (${formatTotpCode(r.code)})`
+              : `2FA Code (${formatTotpCode(r.code)})`;
+            await copyText(r.code, label, true);
           } else {
+            if (r && r.error === "VAULT_LOCKED") void boot();
             showToast((r && r.message) || "Could not get 2FA code", true);
           }
         }
@@ -301,8 +500,25 @@ async function renderUnlocked() {
     });
   } else if (currentViewTab === "cards") {
     if (!cachedCards) {
+      content.innerHTML = `<div class="state-card"><div class="state-desc">Loading cards…</div></div>`;
       const r = await sendBg({ type: "get_cards" });
-      cachedCards = r && r.ok ? r.cards || [] : [];
+      if (mySeq !== renderSeq) return;
+      if (!r || !r.ok) {
+        if (r && r.error === "VAULT_LOCKED") {
+          void boot();
+          return;
+        }
+        content.innerHTML = `
+          <div class="state-card">
+            <div class="state-desc">${esc((r && r.message) || "Could not load payment cards.")}</div>
+            <button class="btn btn-primary" id="btn-retry-cards">Retry</button>
+          </div>
+        `;
+        const retryBtn = document.getElementById("btn-retry-cards");
+        if (retryBtn) retryBtn.onclick = () => void renderUnlocked();
+        return;
+      }
+      cachedCards = Array.isArray(r.cards) ? r.cards : [];
     }
     if (cachedCards.length === 0) {
       content.innerHTML = `<div class="state-card"><div class="state-desc">No payment cards stored in IronVault.</div></div>`;
@@ -332,15 +548,38 @@ async function renderUnlocked() {
           type: "fill_card",
           item_id: btn.dataset.cardId,
           tabId: activeTab ? activeTab.id : null,
+          tabUrl: activeTab ? activeTab.url : "",
         });
-        if (r && r.ok) showToast("Filled payment card");
-        else showToast((r && r.message) || "Could not fill card", true);
+        if (r && r.ok) {
+          if (r.filled > 0) showToast(`Filled payment card (${r.filled} fields)`);
+          else showToast("No payment card fields detected on this page", true);
+        } else {
+          if (r && r.error === "VAULT_LOCKED") void boot();
+          showToast((r && r.message) || "Could not fill card", true);
+        }
       };
     });
   } else if (currentViewTab === "identities") {
     if (!cachedIdentities) {
+      content.innerHTML = `<div class="state-card"><div class="state-desc">Loading identities…</div></div>`;
       const r = await sendBg({ type: "get_identities" });
-      cachedIdentities = r && r.ok ? r.identities || [] : [];
+      if (mySeq !== renderSeq) return;
+      if (!r || !r.ok) {
+        if (r && r.error === "VAULT_LOCKED") {
+          void boot();
+          return;
+        }
+        content.innerHTML = `
+          <div class="state-card">
+            <div class="state-desc">${esc((r && r.message) || "Could not load identities.")}</div>
+            <button class="btn btn-primary" id="btn-retry-ids">Retry</button>
+          </div>
+        `;
+        const retryBtn = document.getElementById("btn-retry-ids");
+        if (retryBtn) retryBtn.onclick = () => void renderUnlocked();
+        return;
+      }
+      cachedIdentities = Array.isArray(r.identities) ? r.identities : [];
     }
     if (cachedIdentities.length === 0) {
       content.innerHTML = `<div class="state-card"><div class="state-desc">No identities stored in IronVault.</div></div>`;
@@ -370,33 +609,58 @@ async function renderUnlocked() {
           type: "fill_identity",
           item_id: btn.dataset.identId,
           tabId: activeTab ? activeTab.id : null,
+          tabUrl: activeTab ? activeTab.url : "",
         });
-        if (r && r.ok) showToast("Filled identity details");
-        else showToast((r && r.message) || "Could not fill identity", true);
+        if (r && r.ok) {
+          if (r.filled > 0) showToast(`Filled identity details (${r.filled} fields)`);
+          else showToast("No identity fields detected on this page", true);
+        } else {
+          if (r && r.error === "VAULT_LOCKED") void boot();
+          showToast((r && r.message) || "Could not fill identity", true);
+        }
       };
     });
   } else if (currentViewTab === "generator") {
+    content.innerHTML = `<div class="state-card"><div class="state-desc">Generating strong password…</div></div>`;
     const genResp = await sendBg({ type: "generate_password", length: 24 });
-    const pw = (genResp && genResp.value) || "";
+    if (mySeq !== renderSeq) return;
+    if (!genResp || !genResp.ok || !genResp.value) {
+      if (genResp && genResp.error === "VAULT_LOCKED") {
+        void boot();
+        return;
+      }
+      content.innerHTML = `
+        <div class="state-card">
+          <div class="state-desc">${esc((genResp && genResp.message) || "Could not generate password.")}</div>
+          <button class="btn btn-primary" id="btn-gen-retry">Retry</button>
+        </div>
+      `;
+      const retryBtn = document.getElementById("btn-gen-retry");
+      if (retryBtn) retryBtn.onclick = () => void renderUnlocked();
+      return;
+    }
+    const pw = genResp.value;
     content.innerHTML = `
       <div class="item-card">
         <div class="item-title">Rust CSPRNG Password Generator</div>
         <div class="gen-output" id="gen-val">${esc(pw)}</div>
-        <div class="item-sub">${genResp && genResp.entropy_bits ? `${Math.round(genResp.entropy_bits)} bits • ${esc(genResp.strength_label)}` : ""}</div>
+        <div class="item-sub">${genResp.entropy_bits ? `${Math.round(genResp.entropy_bits)} bits • ${esc(genResp.strength_label)}` : ""}</div>
         <div class="actions">
           <button class="btn btn-primary" id="btn-gen-copy">Copy Password</button>
           <button class="btn" id="btn-gen-regen">Regenerate</button>
         </div>
       </div>
     `;
-    document.getElementById("btn-gen-copy").onclick = () =>
-      void copyText(document.getElementById("gen-val").textContent, "Generated Password");
-    document.getElementById("btn-gen-regen").onclick = () => void renderUnlocked();
+    const copyBtn = document.getElementById("btn-gen-copy");
+    const regenBtn = document.getElementById("btn-gen-regen");
+    if (copyBtn) copyBtn.onclick = () => void copyText(pw, "Generated Password", true);
+    if (regenBtn) regenBtn.onclick = () => void renderUnlocked();
   }
 }
 
 async function boot() {
   stopPairPolling();
+  renderSeq++;
   cachedCards = null;
   cachedIdentities = null;
   activeTab = await getCurrentTab();
@@ -407,7 +671,13 @@ async function boot() {
   });
   cachedOverview = overview;
 
-  if (!overview || !overview.ok || overview.state === "not_running" || overview.state === "error") {
+  if (
+    !overview ||
+    !overview.ok ||
+    overview.state === "not_running" ||
+    overview.state === "error" ||
+    overview.state === "pairing_error"
+  ) {
     renderNotRunning(overview || {});
   } else if (overview.state === "disabled") {
     renderDisabled();

@@ -228,6 +228,15 @@ export interface HelloStatusDto {
   can_unlock_now: boolean;
 }
 
+export interface PinStatusDto {
+  enabled_for_vault: boolean;
+  require_master_on_launch: boolean;
+  can_unlock_now: boolean;
+  failed_attempts: number;
+  max_attempts: number;
+  remaining_attempts: number;
+}
+
 export interface AuthenticatorEntryDto {
   item_id: string;
   title: string;
@@ -375,6 +384,22 @@ export interface PassphraseGenOptions {
   include_number: boolean;
 }
 
+export type UsernameGenMode =
+  | "random_word"
+  | "plus_addressed_email"
+  | "catch_all_domain";
+
+export interface UsernameGenOptions {
+  mode: UsernameGenMode;
+  word_count: number;
+  capitalize: boolean;
+  include_number: boolean;
+  separator: string;
+  base_email: string;
+  custom_domain: string;
+  website: string;
+}
+
 export interface GeneratedSecret {
   value: string;
   entropy_bits: number;
@@ -393,6 +418,13 @@ export interface ReusedPasswordGroup {
   items: AuditItemRef[];
 }
 
+export interface DuplicateLoginGroup {
+  host: string;
+  username: string;
+  count: number;
+  items: AuditItemRef[];
+}
+
 export interface VaultHealthReport {
   total_logins: number;
   health_score: number;
@@ -400,4 +432,7 @@ export interface VaultHealthReport {
   reused_groups: ReusedPasswordGroup[];
   old_passwords: AuditItemRef[];
   missing_2fa: AuditItemRef[];
+  unsecured_websites: AuditItemRef[];
+  expiring_cards: AuditItemRef[];
+  duplicate_groups: DuplicateLoginGroup[];
 }

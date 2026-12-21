@@ -89,49 +89,67 @@ async function generateThumbnailInMemory(
     return new Promise((resolve) => {
       const img = new Image();
       img.crossOrigin = "anonymous";
-      const timeout = window.setTimeout(() => resolve(null), 10000);
+      let finished = false;
+      const done = (
+        val: {
+          bytes: number[];
+          width: number;
+          height: number;
+          durationMs: number | null;
+        } | null,
+      ) => {
+        if (finished) return;
+        finished = true;
+        window.clearTimeout(timeout);
+        resolve(val);
+      };
+      const timeout = window.setTimeout(() => done(null), 10000);
       img.onload = () => {
-        window.clearTimeout(timeout);
-        const w = img.naturalWidth;
-        const h = img.naturalHeight;
-        if (!w || !h) {
-          resolve(null);
-          return;
+        try {
+          const w = img.naturalWidth;
+          const h = img.naturalHeight;
+          if (!w || !h) {
+            done(null);
+            return;
+          }
+          const scale = Math.min(1, MAX_DIM / Math.max(w, h));
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            done(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, cw, ch);
+          canvas.toBlob(
+            async (blob) => {
+              try {
+                if (!blob) {
+                  done(null);
+                  return;
+                }
+                const ab = await blob.arrayBuffer();
+                done({
+                  bytes: Array.from(new Uint8Array(ab)),
+                  width: w,
+                  height: h,
+                  durationMs: null,
+                });
+              } catch {
+                done(null);
+              }
+            },
+            "image/jpeg",
+            0.82,
+          );
+        } catch {
+          done(null);
         }
-        const scale = Math.min(1, MAX_DIM / Math.max(w, h));
-        const cw = Math.max(1, Math.round(w * scale));
-        const ch = Math.max(1, Math.round(h * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = cw;
-        canvas.height = ch;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(null);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, cw, ch);
-        canvas.toBlob(
-          async (blob) => {
-            if (!blob) {
-              resolve(null);
-              return;
-            }
-            const ab = await blob.arrayBuffer();
-            resolve({
-              bytes: Array.from(new Uint8Array(ab)),
-              width: w,
-              height: h,
-              durationMs: null,
-            });
-          },
-          "image/jpeg",
-          0.82,
-        );
       };
-      img.onerror = () => {
-        window.clearTimeout(timeout);
-        resolve(null);
-      };
+      img.onerror = () => done(null);
       img.src = url;
     });
   }
@@ -142,7 +160,7 @@ async function generateThumbnailInMemory(
     video.crossOrigin = "anonymous";
     video.muted = true;
     video.playsInline = true;
-    video.preload = "metadata";
+    video.preload = "auto";
 
     let finished = false;
     const cleanup = () => {
@@ -166,17 +184,6 @@ async function generateThumbnailInMemory(
     };
 
     const timeout = window.setTimeout(() => done(null), 12000);
-
-    video.onloadedmetadata = () => {
-      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-      const seekTo = dur > 1.2 ? Math.min(0.8, dur * 0.1) : 0;
-      try {
-        video.currentTime = seekTo;
-      } catch {
-        // Fallback if seek fails immediately
-        captureFrame();
-      }
-    };
 
     const captureFrame = () => {
       const w = video.videoWidth;
@@ -204,17 +211,21 @@ async function generateThumbnailInMemory(
         ctx.drawImage(video, 0, 0, cw, ch);
         canvas.toBlob(
           async (blob) => {
-            if (!blob) {
+            try {
+              if (!blob) {
+                done(null);
+                return;
+              }
+              const ab = await blob.arrayBuffer();
+              done({
+                bytes: Array.from(new Uint8Array(ab)),
+                width: w,
+                height: h,
+                durationMs,
+              });
+            } catch {
               done(null);
-              return;
             }
-            const ab = await blob.arrayBuffer();
-            done({
-              bytes: Array.from(new Uint8Array(ab)),
-              width: w,
-              height: h,
-              durationMs,
-            });
           },
           "image/jpeg",
           0.8,
@@ -224,6 +235,28 @@ async function generateThumbnailInMemory(
       }
     };
 
+    let waitingForSeek = false;
+    video.onloadedmetadata = () => {
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const seekTo = dur > 1.2 ? Math.min(0.8, dur * 0.1) : 0;
+      if (seekTo > 0) {
+        waitingForSeek = true;
+        try {
+          video.currentTime = seekTo;
+        } catch {
+          waitingForSeek = false;
+          if (video.readyState >= 2) captureFrame();
+        }
+      } else if (video.readyState >= 2) {
+        captureFrame();
+      }
+    };
+
+    video.onloadeddata = () => {
+      if (!waitingForSeek) {
+        captureFrame();
+      }
+    };
     video.onseeked = captureFrame;
     video.onerror = () => done(null);
     video.src = url;
@@ -261,6 +294,8 @@ export function MediaGalleryView({
   const [infoOpen, setInfoOpen] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [pickingImport, setPickingImport] = useState(false);
+  const [thumbTick, setThumbTick] = useState(0);
 
   // Editable metadata fields for the open lightbox item
   const [editTitle, setEditTitle] = useState("");
@@ -271,6 +306,7 @@ export function MediaGalleryView({
   // Track which items we've already attempted thumbnail generation for this mount
   const attemptedThumbsRef = useRef<Set<string>>(new Set());
   const thumbWorkerBusyRef = useRef(false);
+  const thumbRunSeqRef = useRef(0);
 
   const folderMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -341,25 +377,51 @@ export function MediaGalleryView({
 
   const lightboxItem = lightboxIndex >= 0 ? filteredMedia[lightboxIndex] : null;
 
-  // Sync edit form whenever lightbox item changes
+  // Reset stale lightboxId if the open item is deleted or filtered out
+  useEffect(() => {
+    if (lightboxId !== null && lightboxIndex < 0) {
+      setLightboxId(null);
+    }
+  }, [lightboxId, lightboxIndex]);
+
+  // Reset folder filter if the chosen folder was deleted
+  useEffect(() => {
+    if (
+      folderFilter !== "all" &&
+      folderFilter !== "unfiled" &&
+      !folders.some((f) => f.id === folderFilter)
+    ) {
+      setFolderFilter("all");
+    }
+  }, [folderFilter, folders]);
+
+  // Reset zoom only when switching to a different media item
+  useEffect(() => {
+    setZoom(1);
+  }, [lightboxItem?.id]);
+
+  // Sync edit form whenever lightbox item or its saved metadata updates
   useEffect(() => {
     if (!lightboxItem) return;
     setEditTitle(lightboxItem.title);
     setEditFolderId(lightboxItem.folder_id ?? "");
     setEditTagsText(lightboxItem.tags.join(", "));
     setEditNotes(lightboxItem.notes);
-    setZoom(1);
-  }, [lightboxItem?.id]);
+  }, [lightboxItem?.id, lightboxItem?.updated_at]);
 
-  // Background sequential encrypted thumbnail generator for newly imported media
+  // Background sequential encrypted thumbnail generator for active (non-trashed) media
   useEffect(() => {
     if (!sessionToken || thumbWorkerBusyRef.current) return;
     const pending = mediaItems.find(
-      (m) => !m.has_thumbnail && !attemptedThumbsRef.current.has(m.id),
+      (m) =>
+        m.deleted_at === null &&
+        !m.has_thumbnail &&
+        !attemptedThumbsRef.current.has(m.id),
     );
     if (!pending) return;
 
     let cancelled = false;
+    const myRunSeq = ++thumbRunSeqRef.current;
     thumbWorkerBusyRef.current = true;
     attemptedThumbsRef.current.add(pending.id);
 
@@ -382,15 +444,23 @@ export function MediaGalleryView({
       } catch {
         // Non-fatal: item remains viewable directly via full encrypted stream
       } finally {
-        thumbWorkerBusyRef.current = false;
+        if (thumbRunSeqRef.current === myRunSeq) {
+          thumbWorkerBusyRef.current = false;
+        }
+        if (!cancelled) {
+          setThumbTick((t) => t + 1);
+        }
       }
     };
 
     void run();
     return () => {
       cancelled = true;
+      if (thumbRunSeqRef.current === myRunSeq) {
+        thumbWorkerBusyRef.current = false;
+      }
     };
-  }, [mediaItems, sessionToken, onRefreshAll]);
+  }, [mediaItems, sessionToken, onRefreshAll, thumbTick]);
 
   const performImport = useCallback(
     async (paths: string[]) => {
@@ -436,11 +506,18 @@ export function MediaGalleryView({
     [importing, folderFilter, deleteOriginals, onRefreshAll, onToast, filter],
   );
 
-  // Native Tauri drag-and-drop support directly from Windows Explorer
+  const performImportRef = useRef(performImport);
   useEffect(() => {
+    performImportRef.current = performImport;
+  }, [performImport]);
+
+  // Native Tauri drag-and-drop support directly from Windows Explorer (mounted once)
+  useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void getCurrentWebview()
       .onDragDropEvent((event) => {
+        if (disposed) return;
         if (event.payload.type === "enter" || event.payload.type === "over") {
           setIsDragging(true);
         } else if (event.payload.type === "leave") {
@@ -448,19 +525,26 @@ export function MediaGalleryView({
         } else if (event.payload.type === "drop") {
           setIsDragging(false);
           if (event.payload.paths && event.payload.paths.length > 0) {
-            void performImport(event.payload.paths);
+            void performImportRef.current(event.payload.paths);
           }
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       });
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
-  }, [performImport]);
+  }, []);
 
   const handlePickImport = async () => {
+    if (importing || pickingImport) return;
+    setPickingImport(true);
     try {
       const paths = await api.pickOpenMediaFiles();
       if (paths.length > 0) {
@@ -468,6 +552,8 @@ export function MediaGalleryView({
       }
     } catch (e) {
       onToast(String(e), "error");
+    } finally {
+      setPickingImport(false);
     }
   };
 
@@ -485,6 +571,9 @@ export function MediaGalleryView({
 
       if (e.key === "Escape") {
         setLightboxId(null);
+      } else if (tag === "VIDEO" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        // Let the native <video> element handle left/right seek scrubbing
+        return;
       } else if (e.key === "ArrowLeft" && lightboxIndex > 0) {
         setLightboxId(filteredMedia[lightboxIndex - 1].id);
       } else if (e.key === "ArrowRight" && lightboxIndex < filteredMedia.length - 1) {
@@ -504,13 +593,17 @@ export function MediaGalleryView({
   }, [lightboxItem, lightboxIndex, filteredMedia]);
 
   const handleSaveMeta = async () => {
-    if (!lightboxItem) return;
+    if (!lightboxItem || savingMeta) return;
     setSavingMeta(true);
     try {
-      const parsedTags = editTagsText
-        .split(",")
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const parsedTags = Array.from(
+        new Set(
+          editTagsText
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+        ),
+      );
       await api.updateMediaItem(
         lightboxItem.id,
         editTitle.trim() || lightboxItem.title,
@@ -538,6 +631,8 @@ export function MediaGalleryView({
   };
 
   const handleExport = async (item: MediaItem) => {
+    if (exporting) return;
+    setExporting(true);
     try {
       const ext = item.original_filename.includes(".")
         ? item.original_filename.split(".").pop() ?? ""
@@ -549,7 +644,6 @@ export function MediaGalleryView({
         ext ? [ext] : undefined,
       );
       if (!dest) return;
-      setExporting(true);
       await api.exportMediaItem(item.id, dest);
       onToast(`Exported "${item.original_filename}"`);
     } catch (e) {
@@ -1091,15 +1185,24 @@ export function MediaGalleryView({
           <div className="flex flex-1 min-h-0 overflow-hidden">
             {/* Media Viewport */}
             <div
-              className="relative flex flex-1 min-w-0 items-center justify-center overflow-auto p-6"
-              onClick={(e) => e.stopPropagation()}
+              className="relative flex flex-1 min-w-0 overflow-auto p-6"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  setLightboxId(null);
+                } else {
+                  e.stopPropagation();
+                }
+              }}
             >
               {/* Prev Arrow */}
               {lightboxIndex > 0 && (
                 <button
                   type="button"
-                  onClick={() => setLightboxId(filteredMedia[lightboxIndex - 1].id)}
-                  className="absolute left-4 top-1/2 z-20 -translate-y-1/2 rounded-full border border-zinc-700/80 bg-black/70 p-2.5 text-zinc-200 hover:bg-zinc-900 hover:text-cyan-300 cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightboxId(filteredMedia[lightboxIndex - 1].id);
+                  }}
+                  className="fixed left-4 top-1/2 z-20 -translate-y-1/2 rounded-full border border-zinc-700/80 bg-black/70 p-2.5 text-zinc-200 hover:bg-zinc-900 hover:text-cyan-300 cursor-pointer"
                   title="Previous (Left Arrow)"
                 >
                   <ChevronLeft className="h-5 w-5" />
@@ -1110,8 +1213,11 @@ export function MediaGalleryView({
               {lightboxIndex < filteredMedia.length - 1 && (
                 <button
                   type="button"
-                  onClick={() => setLightboxId(filteredMedia[lightboxIndex + 1].id)}
-                  className="absolute right-4 top-1/2 z-20 -translate-y-1/2 rounded-full border border-zinc-700/80 bg-black/70 p-2.5 text-zinc-200 hover:bg-zinc-900 hover:text-cyan-300 cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightboxId(filteredMedia[lightboxIndex + 1].id);
+                  }}
+                  className={`fixed ${infoOpen ? "right-[336px]" : "right-4"} top-1/2 z-20 -translate-y-1/2 rounded-full border border-zinc-700/80 bg-black/70 p-2.5 text-zinc-200 hover:bg-zinc-900 hover:text-cyan-300 cursor-pointer`}
                   title="Next (Right Arrow)"
                 >
                   <ChevronRight className="h-5 w-5" />
@@ -1124,12 +1230,13 @@ export function MediaGalleryView({
                   src={getMediaUrl(sessionToken, "blob", lightboxItem.id)}
                   alt={lightboxItem.title}
                   crossOrigin="anonymous"
+                  onClick={(e) => e.stopPropagation()}
                   onDoubleClick={() => setZoom((z) => (z === 1 ? 2 : 1))}
                   style={{
                     transform: `scale(${zoom})`,
-                    transformOrigin: "center center",
+                    transformOrigin: zoom > 1 ? "top left" : "center center",
                   }}
-                  className="max-h-full max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-150 select-none"
+                  className="m-auto max-h-full max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-150 select-none"
                 />
               ) : (
                 <video
@@ -1139,7 +1246,8 @@ export function MediaGalleryView({
                   autoPlay
                   playsInline
                   crossOrigin="anonymous"
-                  className="max-h-full max-w-full rounded-lg bg-black shadow-2xl outline-none"
+                  onClick={(e) => e.stopPropagation()}
+                  className="m-auto max-h-full max-w-full rounded-lg bg-black shadow-2xl outline-none"
                 />
               )}
             </div>

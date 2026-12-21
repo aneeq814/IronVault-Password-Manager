@@ -9,9 +9,12 @@ use rand::{rngs::OsRng, RngCore};
 use secrecy::{ExposeSecret, SecretBox};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub const VAULT_MAGIC: &str = "IRONVAULT";
 pub const VAULT_VERSION: u32 = 1;
@@ -19,6 +22,13 @@ pub const VAULT_VERSION: u32 = 1;
 pub const DEFAULT_ARGON2_MEM_KIB: u32 = 65_536; // 64 MiB
 pub const DEFAULT_ARGON2_ITERATIONS: u32 = 3;
 pub const DEFAULT_ARGON2_PARALLELISM: u32 = 4;
+
+pub const MIN_ARGON2_MEM_KIB: u32 = 8_192; // 8 MiB
+pub const MAX_ARGON2_MEM_KIB: u32 = 524_288; // 512 MiB cap to prevent OOM DoS
+pub const MIN_ARGON2_ITERATIONS: u32 = 1;
+pub const MAX_ARGON2_ITERATIONS: u32 = 20;
+pub const MIN_ARGON2_PARALLELISM: u32 = 1;
+pub const MAX_ARGON2_PARALLELISM: u32 = 16;
 
 pub const KEY_LEN: usize = 32;
 pub const SALT_LEN: usize = 32;
@@ -49,14 +59,29 @@ pub struct SecretKey256 {
 impl SecretKey256 {
     pub fn from_bytes(mut bytes: [u8; KEY_LEN]) -> Self {
         let boxed = SecretBox::new(Box::new(bytes));
-        zeroize::Zeroize::zeroize(&mut bytes);
+        bytes.zeroize();
         Self { inner: boxed }
     }
 
+    pub fn from_bytes_mut(bytes: &mut [u8; KEY_LEN]) -> Self {
+        let boxed = SecretBox::new(Box::new(*bytes));
+        bytes.zeroize();
+        Self { inner: boxed }
+    }
+
+    pub fn from_slice(slice: &[u8]) -> Result<Self, CryptoError> {
+        if slice.len() != KEY_LEN {
+            return Err(CryptoError::InvalidFormat("invalid key length".into()));
+        }
+        let mut buf = Zeroizing::new([0u8; KEY_LEN]);
+        buf.copy_from_slice(slice);
+        Ok(Self::from_bytes_mut(&mut buf))
+    }
+
     pub fn generate() -> Self {
-        let mut bytes = [0u8; KEY_LEN];
-        OsRng.fill_bytes(&mut bytes);
-        Self::from_bytes(bytes)
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        OsRng.fill_bytes(&mut *bytes);
+        Self::from_bytes_mut(&mut bytes)
     }
 
     pub fn expose(&self) -> &[u8; KEY_LEN] {
@@ -64,7 +89,8 @@ impl SecretKey256 {
     }
 
     pub fn clone_key(&self) -> Self {
-        Self::from_bytes(*self.expose())
+        let mut copy = Zeroizing::new(*self.expose());
+        Self::from_bytes_mut(&mut copy)
     }
 }
 
@@ -180,13 +206,44 @@ impl VaultEnvelope {
     }
 }
 
+/// Validates Argon2id KDF parameters before executing untrusted on-disk headers,
+/// preventing pre-authentication OOM crashes or CPU lockups.
+pub fn validate_kdf_params(kdf_params: &KdfParams) -> Result<(), CryptoError> {
+    if kdf_params.algorithm != "argon2id" {
+        return Err(CryptoError::InvalidFormat("unsupported KDF algorithm".into()));
+    }
+    if !(MIN_ARGON2_MEM_KIB..=MAX_ARGON2_MEM_KIB).contains(&kdf_params.mem_kib) {
+        return Err(CryptoError::InvalidFormat(format!(
+            "Argon2 memory parameter out of bounds ({} KiB)",
+            kdf_params.mem_kib
+        )));
+    }
+    if !(MIN_ARGON2_ITERATIONS..=MAX_ARGON2_ITERATIONS).contains(&kdf_params.iterations) {
+        return Err(CryptoError::InvalidFormat(format!(
+            "Argon2 iteration parameter out of bounds ({})",
+            kdf_params.iterations
+        )));
+    }
+    if !(MIN_ARGON2_PARALLELISM..=MAX_ARGON2_PARALLELISM).contains(&kdf_params.parallelism) {
+        return Err(CryptoError::InvalidFormat(format!(
+            "Argon2 parallelism parameter out of bounds ({})",
+            kdf_params.parallelism
+        )));
+    }
+    let _ = kdf_params.decode_salt()?;
+    Ok(())
+}
+
 /// Derives the 256-bit `MasterKey` using Argon2id and optional HKDF-SHA256 keyfile mixing.
 pub fn derive_master_key(
     password: &[u8],
     kdf_params: &KdfParams,
     keyfile_bytes: Option<&[u8]>,
 ) -> Result<SecretKey256, CryptoError> {
-    let kf_hash = keyfile_bytes.map(|kf| SecretKey256::from_bytes(sha256_bytes(kf)));
+    let kf_hash = keyfile_bytes.map(|kf| {
+        let mut digest = Zeroizing::new(sha256_bytes(kf));
+        SecretKey256::from_bytes_mut(&mut digest)
+    });
     derive_master_key_with_hash(password, kdf_params, kf_hash.as_ref())
 }
 
@@ -196,9 +253,7 @@ pub fn derive_master_key_with_hash(
     kdf_params: &KdfParams,
     keyfile_hash: Option<&SecretKey256>,
 ) -> Result<SecretKey256, CryptoError> {
-    if kdf_params.algorithm != "argon2id" {
-        return Err(CryptoError::InvalidFormat("unsupported KDF algorithm".into()));
-    }
+    validate_kdf_params(kdf_params)?;
     let salt = kdf_params.decode_salt()?;
     let params = Params::new(
         kdf_params.mem_kib,
@@ -215,7 +270,7 @@ pub fn derive_master_key_with_hash(
         .map_err(|_| CryptoError::KdfFailed)?;
 
     match keyfile_hash {
-        None => Ok(SecretKey256::from_bytes(*argon_out)),
+        None => Ok(SecretKey256::from_bytes_mut(&mut argon_out)),
         Some(kf_hash) => {
             let mut ikm = Zeroizing::new(Vec::with_capacity(KEY_LEN * 2));
             ikm.extend_from_slice(&*argon_out);
@@ -226,9 +281,27 @@ pub fn derive_master_key_with_hash(
             hk.expand(b"IronVault-MasterKey-v1-Keyfile", &mut *okm)
                 .map_err(|_| CryptoError::KdfFailed)?;
 
-            Ok(SecretKey256::from_bytes(*okm))
+            Ok(SecretKey256::from_bytes_mut(&mut okm))
         }
     }
+}
+
+/// Computes the SHA-256 digest of a keyfile by streaming in 64 KiB chunks (constant RAM even for huge files).
+pub fn sha256_file_streaming(path: &Path) -> Result<SecretKey256, std::io::Error> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = Zeroizing::new([0u8; 64 * 1024]);
+    loop {
+        let n = file.read(&mut *buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let out = hasher.finalize();
+    let mut arr = Zeroizing::new([0u8; KEY_LEN]);
+    arr.copy_from_slice(&out);
+    Ok(SecretKey256::from_bytes_mut(&mut arr))
 }
 
 /// Encrypts `plaintext` with AES-256-GCM using a fresh CSPRNG 96-bit nonce and `aad`.
@@ -315,6 +388,7 @@ pub fn seal_envelope(
 
 /// Stage 1 of unlocking: verifies header AAD and decrypts `VaultKey` (and optional `totp_secret`).
 /// Does NOT decrypt the vault payload yet so 2FA can be enforced before payload decryption.
+#[allow(clippy::type_complexity)]
 pub fn unlock_envelope_keys(
     envelope: &VaultEnvelope,
     master_key: &SecretKey256,
@@ -329,12 +403,7 @@ pub fn unlock_envelope_keys(
         .map_err(|_| CryptoError::InvalidFormat("invalid encrypted_vault_key_b64".into()))?;
 
     let vk_plain = decrypt_aead(master_key, &vk_nonce, &vk_ct, &aad)?;
-    if vk_plain.len() != KEY_LEN {
-        return Err(CryptoError::InvalidFormat("invalid vault key length".into()));
-    }
-    let mut vk_arr = [0u8; KEY_LEN];
-    vk_arr.copy_from_slice(&vk_plain);
-    let vault_key = SecretKey256::from_bytes(vk_arr);
+    let vault_key = SecretKey256::from_slice(&vk_plain)?;
 
     let totp_secret = if envelope.totp_required {
         let t_nonce_b64 = envelope
@@ -388,7 +457,7 @@ pub fn generate_keyfile_bytes() -> Zeroizing<Vec<u8>> {
 }
 
 /// Salted SHA-256 hash of a normalized emergency recovery code.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct HashedRecoveryCode {
     pub salt_b64: String,
     pub hash_b64: String,

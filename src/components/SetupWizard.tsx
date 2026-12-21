@@ -22,10 +22,11 @@ interface SetupWizardProps {
 
 function estimateQuickStrength(pw: string): { label: string; pct: number; color: string } {
   if (!pw) return { label: "Enter a master password", pct: 0, color: "bg-zinc-700" };
+  const charLen = Array.from(pw).length;
   let score = 0;
-  if (pw.length >= 12) score += 25;
-  if (pw.length >= 16) score += 20;
-  if (pw.length >= 20) score += 15;
+  if (charLen >= 12) score += 25;
+  if (charLen >= 16) score += 20;
+  if (charLen >= 20) score += 15;
   if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score += 15;
   if (/[0-9]/.test(pw)) score += 10;
   if (/[^a-zA-Z0-9]/.test(pw)) score += 15;
@@ -48,6 +49,7 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
   const strength = estimateQuickStrength(password);
 
   const handleOpenExistingVault = async () => {
+    if (busy) return;
     try {
       const picked = await api.pickOpenFile("Open Existing IronVault File", "IronVault", ["vault"]);
       if (picked) {
@@ -60,6 +62,7 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
   };
 
   const handleChooseVaultSavePath = async () => {
+    if (busy) return;
     try {
       const picked = await api.pickSaveFile(
         "Choose IronVault File Location",
@@ -70,6 +73,10 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
       if (picked) {
         const next = await api.setVaultPath(picked);
         setVaultPath(next.vault_path);
+        if (next.vault_exists) {
+          onToast("Selected an existing IronVault file — switching to Unlock screen");
+          onVaultReady(next);
+        }
       }
     } catch (e) {
       setError(String(e));
@@ -77,6 +84,7 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
   };
 
   const handlePickExistingKeyfile = async () => {
+    if (busy) return;
     try {
       const picked = await api.pickOpenFile("Select Keyfile (e.g. on USB Drive)");
       if (picked) {
@@ -89,6 +97,7 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
   };
 
   const handleGenerateKeyfile = async () => {
+    if (busy) return;
     try {
       const dest = await api.pickSaveFile(
         "Save New Cryptographic Keyfile (recommended: USB Drive)",
@@ -109,8 +118,9 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
-    if (password.length < 12) {
+    if (Array.from(password).length < 12) {
       setError("Master Password must be at least 12 characters.");
       return;
     }
@@ -148,8 +158,8 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
       <div className="md:col-span-5 h-full">
         <AuthHeroPanel mode="setup" />
       </div>
-      <div className="md:col-span-7 flex h-full items-center justify-center p-6 overflow-y-auto">
-        <div className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-zinc-900/70 p-7 shadow-2xl">
+      <div className="md:col-span-7 flex h-full justify-center p-6 overflow-y-auto">
+        <div className="my-auto w-full max-w-xl rounded-2xl border border-zinc-800 bg-zinc-900/70 p-7 shadow-2xl">
         <div className="flex items-start justify-between gap-4 border-b border-zinc-800 pb-5">
           <div className="flex items-center gap-3.5">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10">
@@ -185,8 +195,9 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
               />
               <button
                 type="button"
+                disabled={busy}
                 onClick={handleChooseVaultSavePath}
-                className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+                className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-50 cursor-pointer"
               >
                 Change
               </button>
@@ -304,8 +315,9 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
           <div className="flex items-center justify-between pt-2">
             <button
               type="button"
+              disabled={busy}
               onClick={handleOpenExistingVault}
-              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50 cursor-pointer"
             >
               <FolderOpen className="h-3.5 w-3.5" />
               Open Existing .vault File…

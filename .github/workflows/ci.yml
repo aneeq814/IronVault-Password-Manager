@@ -32,7 +32,7 @@ jobs:
 
       - name: TypeScript typecheck & Vite build
         run: |
-          npx tsc --noEmit
+          npx tsc -p tsconfig.node.json --noEmit
           npm run build
 
       - name: Run Rust unit & integration tests

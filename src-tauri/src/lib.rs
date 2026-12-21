@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod generator;
 pub mod import_export;
 pub mod media;
+pub mod pin_unlock;
 pub mod qr_scan;
 pub mod totp;
 pub mod vault;
@@ -16,10 +17,14 @@ pub mod windows_hello;
 pub mod windows_sec;
 pub mod wordlist;
 
-use std::sync::{Arc, Mutex};
+use percent_encoding::percent_decode_str;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::http::{header, Response, StatusCode};
+use tauri::http::{header, Method, Response, StatusCode};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -27,32 +32,55 @@ use tauri::{Emitter, Manager, WindowEvent};
 
 use crate::attachments::decrypt_attachment_bytes;
 use crate::auth::VaultManager;
-use crate::autotype::{capture_foreground_window, CapturedWindow};
+use crate::autotype::{capture_external_foreground_window, CapturedWindow};
 use crate::browser_bridge::{
     is_native_messaging_invocation, run_native_messaging_proxy_main, spawn_browser_bridge_server,
     BridgeCallbacks, BrowserBridgeState,
 };
 use crate::commands::{
-    apply_window_screen_shield, lock_vault_and_notify, register_global_hotkeys,
-    summon_main_window_for_search, AppState,
+    apply_window_screen_shield, lock_vault_and_notify, register_global_hotkeys, wake_main_window,
+    AppState,
 };
 use crate::media::{
-    decrypt_media_range, parse_http_range, read_media_header, MediaVariant,
+    decrypt_media_range, parse_http_range, read_media_header, MediaVariant, MAX_RANGE_DECRYPT_BYTES,
 };
 use crate::windows_sec::{
     acquire_single_instance_or_wake, get_system_idle_secs, spawn_session_lock_listener,
 };
 
-const MAX_STREAM_WINDOW_BYTES: u64 = 4 * 1024 * 1024; // 4 MiB per open-ended HTTP Range
-const MAX_FULL_NON_RANGE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB cap for non-range responses
+const MAX_STREAM_WINDOW_BYTES: u64 = 4 * 1024 * 1024; // 4 MiB per HTTP Range window
+const MEDIA_CSP: &str = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; script-src 'none'; object-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none';";
 
-fn empty_media_response(status: StatusCode) -> Response<Vec<u8>> {
+fn allowed_cors_origin(req_origin: Option<&str>) -> &'static str {
+    match req_origin.unwrap_or("") {
+        "http://tauri.localhost" => "http://tauri.localhost",
+        "https://tauri.localhost" => "https://tauri.localhost",
+        "tauri://localhost" => "tauri://localhost",
+        "http://127.0.0.1:1420" => "http://127.0.0.1:1420",
+        "http://localhost:1420" => "http://localhost:1420",
+        _ => "http://tauri.localhost",
+    }
+}
+
+fn fallback_internal_error() -> Response<Vec<u8>> {
+    let mut resp = Response::new(Vec::new());
+    *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    resp
+}
+
+fn empty_media_response(status: StatusCode, cors_origin: &'static str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
-        .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate, private")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::CACHE_CONTROL,
+            "no-store, no-cache, must-revalidate, private",
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+        .header(header::VARY, "Origin")
         .body(Vec::new())
-        .unwrap_or_else(|_| Response::new(Vec::new()))
+        .unwrap_or_else(|_| fallback_internal_error())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -76,6 +104,9 @@ pub fn run() {
     let last_ext_arc: Arc<Mutex<Option<CapturedWindow>>> = Arc::new(Mutex::new(None));
     let pending_at_arc: Arc<Mutex<Option<CapturedWindow>>> = Arc::new(Mutex::new(None));
     let browser_bridge_arc = Arc::new(Mutex::new(BrowserBridgeState::default()));
+    let autotype_in_flight_arc = Arc::new(AtomicBool::new(false));
+    let qr_screen_scan_busy_arc = Arc::new(AtomicBool::new(false));
+    let backup_restore_lock_arc = Arc::new(Mutex::new(()));
 
     let vault_for_setup = Arc::clone(&vault_arc);
     let vault_for_window = Arc::clone(&vault_arc);
@@ -83,6 +114,7 @@ pub fn run() {
     let last_ext_for_setup = Arc::clone(&last_ext_arc);
     let pending_at_for_setup = Arc::clone(&pending_at_arc);
     let bridge_for_setup = Arc::clone(&browser_bridge_arc);
+    let autotype_in_flight_for_window = Arc::clone(&autotype_in_flight_arc);
 
     tauri::Builder::default()
         .manage(AppState {
@@ -90,36 +122,61 @@ pub fn run() {
             last_external_window: last_ext_arc,
             pending_autotype_window: pending_at_arc,
             browser_bridge: browser_bridge_arc,
+            autotype_in_flight: autotype_in_flight_arc,
+            qr_screen_scan_busy: qr_screen_scan_busy_arc,
+            backup_restore_lock: backup_restore_lock_arc,
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("ivmedia", move |_ctx, request, responder| {
-            if request.method() == tauri::http::Method::OPTIONS {
+            let cors_origin = allowed_cors_origin(
+                request
+                    .headers()
+                    .get(header::ORIGIN)
+                    .and_then(|v| v.to_str().ok()),
+            );
+
+            if request.method() == Method::OPTIONS {
                 let resp = Response::builder()
                     .status(StatusCode::NO_CONTENT)
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                    .header(header::VARY, "Origin")
                     .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
                     .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range")
                     .header(header::CACHE_CONTROL, "no-store")
                     .body(Vec::new())
-                    .unwrap_or_else(|_| Response::new(Vec::new()));
+                    .unwrap_or_else(|_| fallback_internal_error());
                 responder.respond(resp);
                 return;
             }
 
-            let raw_path = request.uri().path().trim_start_matches('/');
-            let mut parts = raw_path.splitn(3, '.');
+            if request.method() != Method::GET && request.method() != Method::HEAD {
+                let resp = Response::builder()
+                    .status(StatusCode::METHOD_NOT_ALLOWED)
+                    .header(header::ALLOW, "GET, HEAD, OPTIONS")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| fallback_internal_error());
+                responder.respond(resp);
+                return;
+            }
+
+            let is_head = request.method() == Method::HEAD;
+            let raw_path_encoded = request.uri().path().trim_start_matches('/');
+            let decoded_path = percent_decode_str(raw_path_encoded).decode_utf8_lossy();
+            let mut parts = decoded_path.splitn(3, '.');
             let (Some(token), Some(variant_str), Some(target_id)) =
                 (parts.next(), parts.next(), parts.next())
             else {
-                responder.respond(empty_media_response(StatusCode::BAD_REQUEST));
+                responder.respond(empty_media_response(StatusCode::BAD_REQUEST, cors_origin));
                 return;
             };
 
             // In-app encrypted attachment preview stream: /<token>.att.<item_id>~<attachment_id>
             if variant_str == "att" {
-                let Some((item_id, att_id)) = target_id.split_once('~') else {
-                    responder.respond(empty_media_response(StatusCode::BAD_REQUEST));
+                let Some((item_id, att_id)) = target_id.rsplit_once('~') else {
+                    responder.respond(empty_media_response(StatusCode::BAD_REQUEST, cors_origin));
                     return;
                 };
                 let auth = {
@@ -127,30 +184,53 @@ pub fn run() {
                     mgr.authorize_attachment_preview(token, item_id, att_id)
                 };
                 let Some((att_dir, vault_key, meta)) = auth else {
-                    responder.respond(empty_media_response(StatusCode::FORBIDDEN));
+                    responder.respond(empty_media_response(StatusCode::FORBIDDEN, cors_origin));
                     return;
                 };
+                if is_head {
+                    let resp = Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, meta.mime_type.as_str())
+                        .header(header::CONTENT_DISPOSITION, "inline")
+                        .header(header::CONTENT_LENGTH, meta.size_bytes.to_string())
+                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                        .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
+                        .header(
+                            header::CACHE_CONTROL,
+                            "no-store, no-cache, must-revalidate, private",
+                        )
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                        .header(header::VARY, "Origin")
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| fallback_internal_error());
+                    responder.respond(resp);
+                    return;
+                }
                 let item_id_owned = item_id.to_string();
                 tauri::async_runtime::spawn_blocking(move || {
                     match decrypt_attachment_bytes(&att_dir, &item_id_owned, &meta, &vault_key) {
-                        Ok(plain) => {
-                            let body = plain.to_vec();
+                        Ok(mut plain) => {
+                            let body = std::mem::take(&mut *plain);
                             let resp = Response::builder()
                                 .status(StatusCode::OK)
                                 .header(header::CONTENT_TYPE, meta.mime_type.as_str())
                                 .header(header::CONTENT_DISPOSITION, "inline")
                                 .header(header::CONTENT_LENGTH, body.len().to_string())
+                                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                                .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
                                 .header(
                                     header::CACHE_CONTROL,
                                     "no-store, no-cache, must-revalidate, private",
                                 )
-                                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                                .header(header::VARY, "Origin")
                                 .body(body)
-                                .unwrap_or_else(|_| Response::new(Vec::new()));
+                                .unwrap_or_else(|_| fallback_internal_error());
                             responder.respond(resp);
                         }
                         Err(_) => {
-                            responder.respond(empty_media_response(StatusCode::NOT_FOUND));
+                            responder
+                                .respond(empty_media_response(StatusCode::NOT_FOUND, cors_origin));
                         }
                     }
                 });
@@ -162,7 +242,7 @@ pub fn run() {
                 "blob" => MediaVariant::Blob,
                 "thumb" => MediaVariant::Thumb,
                 _ => {
-                    responder.respond(empty_media_response(StatusCode::BAD_REQUEST));
+                    responder.respond(empty_media_response(StatusCode::BAD_REQUEST, cors_origin));
                     return;
                 }
             };
@@ -173,7 +253,7 @@ pub fn run() {
             };
 
             let Some((media_dir, vault_key, mime_type)) = auth else {
-                responder.respond(empty_media_response(StatusCode::FORBIDDEN));
+                responder.respond(empty_media_response(StatusCode::FORBIDDEN, cors_origin));
                 return;
             };
 
@@ -182,14 +262,13 @@ pub fn run() {
                 .get(header::RANGE)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.to_string());
-            let is_head = request.method() == tauri::http::Method::HEAD;
             let media_id_owned = media_id.to_string();
 
             tauri::async_runtime::spawn_blocking(move || {
                 let header_info = match read_media_header(&media_dir, &media_id_owned, variant) {
                     Ok(h) => h,
                     Err(_) => {
-                        responder.respond(empty_media_response(StatusCode::NOT_FOUND));
+                        responder.respond(empty_media_response(StatusCode::NOT_FOUND, cors_origin));
                         return;
                     }
                 };
@@ -202,10 +281,14 @@ pub fn run() {
                         let resp = Response::builder()
                             .status(StatusCode::RANGE_NOT_SATISFIABLE)
                             .header(header::CONTENT_RANGE, format!("bytes */{}", total_len))
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                            .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
                             .header(header::CACHE_CONTROL, "no-store")
-                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                            .header(header::VARY, "Origin")
                             .body(Vec::new())
-                            .unwrap_or_else(|_| Response::new(Vec::new()));
+                            .unwrap_or_else(|_| fallback_internal_error());
                         responder.respond(resp);
                         return;
                     };
@@ -225,6 +308,7 @@ pub fn run() {
                             Err(_) => {
                                 responder.respond(empty_media_response(
                                     StatusCode::INTERNAL_SERVER_ERROR,
+                                    cors_origin,
                                 ));
                                 return;
                             }
@@ -241,86 +325,127 @@ pub fn run() {
                             format!("bytes {}-{}/{}", start, end, total_len),
                         )
                         .header(header::CONTENT_LENGTH, content_len.to_string())
+                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                        .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
                         .header(
                             header::CACHE_CONTROL,
                             "no-store, no-cache, must-revalidate, private",
                         )
-                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                        .header(header::VARY, "Origin")
                         .body(body)
-                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                        .unwrap_or_else(|_| fallback_internal_error());
                     responder.respond(resp);
                 } else {
-                    if total_len == 0 {
+                    // Always return 200 OK + exact full Content-Length on HEAD probes (never unsolicited 206!)
+                    if is_head {
                         let resp = Response::builder()
                             .status(StatusCode::OK)
                             .header(header::CONTENT_TYPE, mime_type)
                             .header(header::ACCEPT_RANGES, "bytes")
-                            .header(header::CONTENT_LENGTH, "0")
+                            .header(header::CONTENT_LENGTH, total_len.to_string())
+                            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                            .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
                             .header(
                                 header::CACHE_CONTROL,
                                 "no-store, no-cache, must-revalidate, private",
                             )
-                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                            .header(header::VARY, "Origin")
                             .body(Vec::new())
-                            .unwrap_or_else(|_| Response::new(Vec::new()));
+                            .unwrap_or_else(|_| fallback_internal_error());
                         responder.respond(resp);
                         return;
                     }
 
-                    // If an un-ranged request arrives for a huge file (e.g. >64 MiB video),
-                    // serve a bounded 206 Partial Content window so RAM stays low.
-                    let (status, end) = if total_len > MAX_FULL_NON_RANGE_BYTES {
-                        (
-                            StatusCode::PARTIAL_CONTENT,
-                            (MAX_STREAM_WINDOW_BYTES - 1).min(total_len - 1),
-                        )
-                    } else {
-                        (StatusCode::OK, total_len - 1)
-                    };
-
-                    let body = if is_head {
-                        Vec::new()
-                    } else {
-                        match decrypt_media_range(
+                    if total_len == 0 {
+                        // Still authenticate chunk 0 on 0-byte .ivblob files!
+                        if decrypt_media_range(
                             &media_dir,
                             &media_id_owned,
                             variant,
                             &vault_key,
                             0,
-                            end,
-                        ) {
-                            Ok((bytes, _)) => bytes,
-                            Err(_) => {
-                                responder.respond(empty_media_response(
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                ));
-                                return;
-                            }
+                            0,
+                        )
+                        .is_err()
+                        {
+                            responder.respond(empty_media_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                cors_origin,
+                            ));
+                            return;
+                        }
+                        let resp = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, mime_type)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::CONTENT_LENGTH, "0")
+                            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                            .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
+                            .header(
+                                header::CACHE_CONTROL,
+                                "no-store, no-cache, must-revalidate, private",
+                            )
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                            .header(header::VARY, "Origin")
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| fallback_internal_error());
+                        responder.respond(resp);
+                        return;
+                    }
+
+                    // Never send unsolicited 206 Partial Content to a non-Range GET (violates RFC 9110
+                    // and corrupts large images). Allow full GET up to MAX_RANGE_DECRYPT_BYTES (128 MiB).
+                    if total_len > MAX_RANGE_DECRYPT_BYTES {
+                        let resp = Response::builder()
+                            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::CONTENT_RANGE, format!("bytes */{}", total_len))
+                            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                            .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
+                            .header(header::CACHE_CONTROL, "no-store")
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                            .header(header::VARY, "Origin")
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| fallback_internal_error());
+                        responder.respond(resp);
+                        return;
+                    }
+
+                    let body = match decrypt_media_range(
+                        &media_dir,
+                        &media_id_owned,
+                        variant,
+                        &vault_key,
+                        0,
+                        total_len - 1,
+                    ) {
+                        Ok((bytes, _)) => bytes,
+                        Err(_) => {
+                            responder.respond(empty_media_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                cors_origin,
+                            ));
+                            return;
                         }
                     };
 
-                    let content_len = end + 1;
-                    let mut builder = Response::builder()
-                        .status(status)
+                    let resp = Response::builder()
+                        .status(StatusCode::OK)
                         .header(header::CONTENT_TYPE, mime_type)
                         .header(header::ACCEPT_RANGES, "bytes")
-                        .header(header::CONTENT_LENGTH, content_len.to_string())
+                        .header(header::CONTENT_LENGTH, total_len.to_string())
+                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                        .header(header::CONTENT_SECURITY_POLICY, MEDIA_CSP)
                         .header(
                             header::CACHE_CONTROL,
                             "no-store, no-cache, must-revalidate, private",
                         )
-                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
-
-                    if status == StatusCode::PARTIAL_CONTENT {
-                        builder = builder.header(
-                            header::CONTENT_RANGE,
-                            format!("bytes 0-{}/{}", end, total_len),
-                        );
-                    }
-
-                    let resp = builder
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                        .header(header::VARY, "Origin")
                         .body(body)
-                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                        .unwrap_or_else(|_| fallback_internal_error());
                     responder.respond(resp);
                 }
             });
@@ -352,7 +477,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "tray_open" => {
-                        summon_main_window_for_search(app);
+                        wake_main_window(app);
                     }
                     "tray_lock" => {
                         lock_vault_and_notify(app, &tray_vault, "tray_lock");
@@ -370,7 +495,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        summon_main_window_for_search(tray.app_handle());
+                        wake_main_window(tray.app_handle());
                     }
                 });
 
@@ -388,7 +513,7 @@ pub fn run() {
                     lock_vault_and_notify(&session_handle, &session_vault, reason);
                 }),
                 Arc::new(move || {
-                    summon_main_window_for_search(&wake_handle);
+                    wake_main_window(&wake_handle);
                 }),
             );
 
@@ -426,16 +551,11 @@ pub fn run() {
                     thread::sleep(Duration::from_millis(500));
                     tick = tick.wrapping_add(1);
 
-                    // Track last non-IronVault foreground window for direct Auto-Type
+                    // Track last non-IronVault foreground window (excluding our own PID) for direct Auto-Type
                     #[cfg(windows)]
                     {
-                        let main_hwnd_raw = idle_handle
-                            .get_webview_window("main")
-                            .and_then(|w| w.hwnd().ok())
-                            .map(|h| h.0 as isize)
-                            .unwrap_or(0);
-                        if let Some(fg) = capture_foreground_window() {
-                            if fg.hwnd != 0 && fg.hwnd != main_hwnd_raw {
+                        if let Some(fg) = capture_external_foreground_window(std::process::id()) {
+                            if fg.hwnd != 0 {
                                 let mut guard =
                                     ext_win_tracker.lock().unwrap_or_else(|e| e.into_inner());
                                 *guard = Some(fg);
@@ -444,7 +564,7 @@ pub fn run() {
                     }
 
                     // Check IronVault app-level inactivity & OS idle timeout every ~1 second
-                    if tick % 2 == 0 {
+                    if tick.is_multiple_of(2) {
                         let should_lock = {
                             let mgr = idle_vault.lock().unwrap_or_else(|e| e.into_inner());
                             mgr.should_auto_lock_for_inactivity(
@@ -467,30 +587,27 @@ pub fn run() {
                 let _ = window.hide();
                 let should_lock = {
                     let mgr = vault_for_window.lock().unwrap_or_else(|e| e.into_inner());
-                    mgr.get_settings()
-                        .map(|s| s.lock_on_minimize_to_tray)
-                        .unwrap_or(false)
+                    mgr.should_lock_on_minimize_to_tray()
                 };
                 if should_lock {
                     lock_vault_and_notify(window.app_handle(), &vault_for_window, "minimize_to_tray");
                 }
             }
-            WindowEvent::Resized(_) => {
-                if window.is_minimized().unwrap_or(false) {
-                    let should_lock = {
-                        let mgr = vault_for_window.lock().unwrap_or_else(|e| e.into_inner());
-                        mgr.get_settings()
-                            .map(|s| s.lock_on_minimize_to_tray)
-                            .unwrap_or(false)
-                    };
-                    if should_lock {
-                        let _ = window.hide();
-                        lock_vault_and_notify(
-                            window.app_handle(),
-                            &vault_for_window,
-                            "minimize_to_tray",
-                        );
-                    }
+            WindowEvent::Resized(_)
+                if window.is_minimized().unwrap_or(false)
+                    && !autotype_in_flight_for_window.load(Ordering::SeqCst) =>
+            {
+                let should_lock = {
+                    let mgr = vault_for_window.lock().unwrap_or_else(|e| e.into_inner());
+                    mgr.should_lock_on_minimize_to_tray()
+                };
+                if should_lock {
+                    let _ = window.hide();
+                    lock_vault_and_notify(
+                        window.app_handle(),
+                        &vault_for_window,
+                        "minimize_to_tray",
+                    );
                 }
             }
             _ => {}
@@ -524,7 +641,10 @@ pub fn run() {
             commands::get_item_totp,
             commands::generate_random_password,
             commands::generate_diceware_passphrase,
+            commands::generate_offline_username,
             commands::run_health_audit,
+            commands::upgrade_login_urls_to_https,
+            commands::merge_duplicate_logins,
             commands::update_settings,
             commands::copy_secret,
             commands::minimize_to_tray,
@@ -579,6 +699,10 @@ pub fn run() {
             commands::get_pending_browser_pair_requests,
             commands::approve_browser_pair,
             commands::deny_browser_pair,
+            commands::get_pin_status,
+            commands::enable_pin_unlock,
+            commands::disable_pin_unlock,
+            commands::unlock_with_pin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IronVault");

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ClipboardPaste,
@@ -36,6 +36,13 @@ interface PendingScannedDraft {
   period: number;
 }
 
+function formatTotpDisplay(code: string | null): string {
+  if (!code) return "••• •••";
+  if (code.length === 8) return `${code.slice(0, 4)} ${code.slice(4)}`;
+  if (code.length === 6) return `${code.slice(0, 3)} ${code.slice(3)}`;
+  return code;
+}
+
 export function AuthenticatorView({
   onRequestReprompt,
   onRefreshAll,
@@ -49,24 +56,94 @@ export function AuthenticatorView({
   const [savingScanned, setSavingScanned] = useState(false);
   const [scannedDrafts, setScannedDrafts] = useState<PendingScannedDraft[] | null>(null);
 
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const lastErrorToastAtRef = useRef(0);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
+
   const loadEntries = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const list = await api.getAuthenticatorEntries();
-      setEntries(list);
+      if (mountedRef.current) {
+        setEntries(list);
+      }
     } catch (e) {
-      onToast(String(e), "error");
+      const now = Date.now();
+      if (mountedRef.current && now - lastErrorToastAtRef.current > 8000) {
+        lastErrorToastAtRef.current = now;
+        onToast(String(e), "error");
+      }
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [onToast]);
 
+  // UTC-aligned 1-second polling so code rollovers happen precisely on second boundaries
   useEffect(() => {
-    void loadEntries();
-    const timer = window.setInterval(() => {
+    let active = true;
+    let timerId: number | null = null;
+    const tick = () => {
+      if (!active) return;
       void loadEntries();
-    }, 1000);
-    return () => window.clearInterval(timer);
+      const delay = Math.max(150, 1000 - (Date.now() % 1000) + 15);
+      timerId = window.setTimeout(tick, delay);
+    };
+    tick();
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
   }, [loadEntries]);
+
+  // Keep QR preview codes live while the scanned confirmation modal is open
+  const hasScannedModal = !!scannedDrafts && scannedDrafts.length > 0;
+  useEffect(() => {
+    if (!hasScannedModal) return;
+    let cancelled = false;
+    const refreshPreviews = async () => {
+      setScannedDrafts((current) => {
+        if (!current) return current;
+        void Promise.all(
+          current.map((d) =>
+            api
+              .getItemTotp(d.secret_or_uri)
+              .then((info) => ({ secret: d.secret_or_uri, code: info.code, period: info.period }))
+              .catch(() => null),
+          ),
+        ).then((updates) => {
+          if (cancelled) return;
+          setScannedDrafts((latest) => {
+            if (!latest) return latest;
+            return latest.map((row) => {
+              const upd = updates.find((u) => u && u.secret === row.secret_or_uri);
+              return upd ? { ...row, preview_code: upd.code, period: upd.period } : row;
+            });
+          });
+        });
+        return current;
+      });
+    };
+    const t = window.setInterval(() => void refreshPreviews(), 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(t);
+    };
+  }, [hasScannedModal]);
 
   const openScannedAccounts = useCallback(
     (accounts: ScannedTotpAccount[]) => {
@@ -124,6 +201,7 @@ export function AuthenticatorView({
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
           target.isContentEditable)
       ) {
         return;
@@ -142,17 +220,21 @@ export function AuthenticatorView({
   }, [handleScanQr, scannedDrafts, scanBusy]);
 
   const handleSaveScannedAccounts = async () => {
-    if (!scannedDrafts) return;
-    const chosen = scannedDrafts.filter((d) => d.selected);
-    if (chosen.length === 0) {
+    if (!scannedDrafts || savingScanned) return;
+    const chosenIndices = scannedDrafts
+      .map((d, idx) => (d.selected ? idx : -1))
+      .filter((idx) => idx >= 0);
+    if (chosenIndices.length === 0) {
       onToast("Select at least one scanned 2FA account to save", "error");
       return;
     }
 
     setSavingScanned(true);
+    const savedIndices = new Set<number>();
     try {
       const now = new Date().toISOString();
-      for (const acc of chosen) {
+      for (const idx of chosenIndices) {
+        const acc = scannedDrafts[idx];
         const newItem: VaultItem = {
           id: "",
           title: acc.title.trim() || "Authenticator Account",
@@ -181,14 +263,23 @@ export function AuthenticatorView({
           deleted_at: null,
         };
         await api.upsertItem(newItem);
+        savedIndices.add(idx);
       }
       setScannedDrafts(null);
       await onRefreshAll();
       await loadEntries();
       onToast(
-        `Added ${chosen.length} 2FA account${chosen.length === 1 ? "" : "s"} to your encrypted vault`,
+        `Added ${savedIndices.size} 2FA account${savedIndices.size === 1 ? "" : "s"} to your encrypted vault`,
       );
     } catch (err) {
+      if (savedIndices.size > 0) {
+        // Remove already-saved accounts so retrying never creates duplicates
+        setScannedDrafts((prev) =>
+          prev ? prev.filter((_, i) => !savedIndices.has(i)) : null,
+        );
+        await onRefreshAll();
+        await loadEntries();
+      }
       onToast(String(err), "error");
     } finally {
       setSavingScanned(false);
@@ -205,8 +296,19 @@ export function AuthenticatorView({
     );
   }, [entries, search]);
 
+  const markCopied = (itemId: string) => {
+    setCopiedId(itemId);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      setCopiedId(null);
+      copiedTimerRef.current = null;
+    }, 1600);
+  };
+
   const handleCopyCode = async (entry: AuthenticatorEntryDto) => {
-    if (entry.locked_by_reprompt) {
+    const promptAndCopy = () => {
       onRequestReprompt(
         entry.item_id,
         entry.title,
@@ -215,24 +317,31 @@ export function AuthenticatorView({
           await loadEntries();
           try {
             const [label, secs] = await api.copyItemField(entry.item_id, "totp");
-            setCopiedId(entry.item_id);
-            window.setTimeout(() => setCopiedId(null), 1600);
+            markCopied(entry.item_id);
             onToast(`Copied ${label} (hidden from Win+V, clears in ${secs}s)`);
           } catch (err) {
             onToast(String(err), "error");
           }
         },
       );
+    };
+
+    if (entry.locked_by_reprompt) {
+      promptAndCopy();
       return;
     }
 
     try {
       const [label, secs] = await api.copyItemField(entry.item_id, "totp");
-      setCopiedId(entry.item_id);
-      window.setTimeout(() => setCopiedId(null), 1600);
+      markCopied(entry.item_id);
       onToast(`Copied ${label} (hidden from Win+V, clears in ${secs}s)`);
     } catch (err) {
-      onToast(String(err), "error");
+      const msg = String(err);
+      if (msg.toLowerCase().includes("re-verification")) {
+        promptAndCopy();
+      } else {
+        onToast(msg, "error");
+      }
     }
   };
 
@@ -377,9 +486,7 @@ export function AuthenticatorView({
               const circumference = 2 * Math.PI * radius;
               const dashOffset = circumference * (1 - pct);
 
-              const formattedCode = entry.code
-                ? `${entry.code.slice(0, 3)} ${entry.code.slice(3)}`
-                : "••• •••";
+              const formattedCode = formatTotpDisplay(entry.code);
 
               return (
                 <div
@@ -558,7 +665,7 @@ export function AuthenticatorView({
                       Include account
                     </label>
                     <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-xs font-bold text-emerald-300">
-                      {d.preview_code.slice(0, 3)} {d.preview_code.slice(3)}
+                      {formatTotpDisplay(d.preview_code)}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs">

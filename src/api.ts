@@ -21,11 +21,13 @@ import type {
   PassphraseGenOptions,
   PasswordGenOptions,
   PendingPairRequestDto,
+  PinStatusDto,
   ScannedTotpAccount,
   TotpCodeInfo,
   TotpSetupConfirmDto,
   TotpSetupInitDto,
   UnlockStepResult,
+  UsernameGenOptions,
   VaultHealthReport,
   VaultItem,
   VaultSettings,
@@ -69,19 +71,21 @@ export const api = {
   cancelTotpSetup: () => invoke<void>("cancel_totp_setup"),
   disableTotp: (masterPassword: string, code: string) =>
     invoke<void>("disable_totp", { masterPassword, code }),
-  regenerateRecoveryCodes: (masterPassword: string) =>
-    invoke<string[]>("regenerate_recovery_codes", { masterPassword }),
+  regenerateRecoveryCodes: (masterPassword: string, totpCode: string | null = null) =>
+    invoke<string[]>("regenerate_recovery_codes", { masterPassword, totpCode }),
   changeMasterPassword: (
     currentPassword: string,
     newPassword: string,
     keyfileMode: "keep" | "remove" | "set",
     keyfilePath: string | null,
+    totpCode: string | null = null,
   ) =>
     invoke<void>("change_master_password", {
       currentPassword,
       newPassword,
       keyfileMode,
       keyfilePath,
+      totpCode,
     }),
 
   getItems: () => invoke<VaultItem[]>("get_items"),
@@ -104,10 +108,20 @@ export const api = {
     invoke<GeneratedSecret>("generate_random_password", { opts }),
   generateDicewarePassphrase: (opts: PassphraseGenOptions) =>
     invoke<GeneratedSecret>("generate_diceware_passphrase", { opts }),
+  generateOfflineUsername: (opts: UsernameGenOptions) =>
+    invoke<GeneratedSecret>("generate_offline_username", { opts }),
   runHealthAudit: () => invoke<VaultHealthReport>("run_health_audit"),
+  upgradeLoginUrlsToHttps: (itemId: string) =>
+    invoke<VaultItem>("upgrade_login_urls_to_https", { itemId }),
+  mergeDuplicateLogins: (keepId: string, duplicateIds: string[]) =>
+    invoke<VaultItem>("merge_duplicate_logins", { keepId, duplicateIds }),
 
-  updateSettings: (settings: VaultSettings, masterPassword: string | null) =>
-    invoke<VaultSettings>("update_settings", { settings, masterPassword }),
+  updateSettings: (
+    settings: VaultSettings,
+    masterPassword: string | null,
+    totpCode: string | null = null,
+  ) =>
+    invoke<VaultSettings>("update_settings", { settings, masterPassword, totpCode }),
   copySecret: (secret: string) => invoke<number>("copy_secret", { secret }),
   minimizeToTray: () => invoke<void>("minimize_to_tray"),
 
@@ -139,14 +153,20 @@ export const api = {
     filePath: string,
   ) => invoke<number>("preview_generic_csv_import", { format, filePath }),
   importFromFile: (
-    format: "bitwarden_json" | "bitwarden_csv" | "keepass_csv",
+    format:
+      | "bitwarden_json"
+      | "bitwarden_csv"
+      | "keepass_csv"
+      | "ironvault_protected_json",
     filePath: string,
     shredSourceCsv = false,
+    importPassword: string | null = null,
   ) =>
     invoke<GenericImportResult>("import_from_file", {
       format,
       filePath,
       shredSourceCsv,
+      importPassword,
     }),
   exportVaultBackup: (
     masterPassword: string,
@@ -291,10 +311,17 @@ export const api = {
       backupPassphrase,
       destPath,
     }),
-  restoreFullBackup: (backupPath: string, backupPassphrase: string) =>
+  restoreFullBackup: (
+    backupPath: string,
+    backupPassphrase: string,
+    masterPassword: string | null = null,
+    totpCode: string | null = null,
+  ) =>
     invoke<BackupRestoreSummary>("restore_full_backup", {
       backupPath,
       backupPassphrase,
+      masterPassword,
+      totpCode,
     }),
   getAccessLog: () => invoke<AccessLogEntry[]>("get_access_log"),
   clearAccessLog: () => invoke<void>("clear_access_log"),
@@ -335,4 +362,24 @@ export const api = {
     invoke<BrowserPairedClientDto>("approve_browser_pair", { pendingId }),
   denyBrowserPair: (pendingId: string) =>
     invoke<void>("deny_browser_pair", { pendingId }),
+
+  // --- PIN Quick-Unlock (Strict Auto-Wipe Limit) ---
+  getPinStatus: () => invoke<PinStatusDto>("get_pin_status"),
+  enablePinUnlock: (
+    masterPassword: string,
+    totpCode: string | null,
+    pin: string,
+    requireMasterOnLaunch: boolean,
+    maxAttempts = 5,
+  ) =>
+    invoke<PinStatusDto>("enable_pin_unlock", {
+      masterPassword,
+      totpCode,
+      pin,
+      requireMasterOnLaunch,
+      maxAttempts,
+    }),
+  disablePinUnlock: () => invoke<PinStatusDto>("disable_pin_unlock"),
+  unlockWithPin: (pin: string) =>
+    invoke<UnlockStepResult>("unlock_with_pin", { pin }),
 };

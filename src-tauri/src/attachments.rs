@@ -6,9 +6,10 @@ use chrono::Utc;
 use hkdf::Hkdf;
 use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -129,32 +130,26 @@ fn guess_mime_type(path: &Path) -> &'static str {
     }
 }
 
-/// Encrypts an arbitrary user file (<= 50 MiB) into `<attachments_dir>/<uuid>.ivatt`
+fn unique_temp_path(dest: &Path, suffix: &str) -> PathBuf {
+    let mut os = dest.as_os_str().to_os_string();
+    os.push(format!(".{}.{}", uuid::Uuid::new_v4(), suffix));
+    PathBuf::from(os)
+}
+
+/// Encrypts raw bytes (<= 50 MiB) into `<attachments_dir>/<uuid>.ivatt`
 /// using per-attachment HKDF-SHA256 key + AES-256-GCM with metadata AAD.
-pub fn encrypt_file_to_attachment(
-    src_path: &Path,
+pub fn encrypt_bytes_to_attachment(
+    plaintext: &[u8],
+    filename: String,
+    mime_type: String,
     attachments_dir: &Path,
     item_id: &str,
     vault_key: &SecretKey256,
 ) -> Result<AttachmentMeta, AttachmentError> {
-    let meta_fs = fs::metadata(src_path)?;
-    let size_bytes = meta_fs.len();
-    if size_bytes > MAX_ATTACHMENT_BYTES {
-        return Err(AttachmentError::FileTooLarge);
-    }
-
-    let filename = src_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("attachment.bin")
-        .to_string();
-    let mime_type = guess_mime_type(src_path).to_string();
-
-    let plaintext = Zeroizing::new(fs::read(src_path)?);
     if plaintext.len() as u64 > MAX_ATTACHMENT_BYTES {
         return Err(AttachmentError::FileTooLarge);
     }
-    let sha256 = sha256_hex(&plaintext);
+    let sha256 = sha256_hex(plaintext);
     let attachment_id = uuid::Uuid::new_v4().to_string();
 
     let file_key = derive_attachment_key(vault_key, &attachment_id)?;
@@ -170,7 +165,7 @@ pub fn encrypt_file_to_attachment(
         .encrypt(
             nonce,
             Payload {
-                msg: &plaintext,
+                msg: plaintext,
                 aad: &aad,
             },
         )
@@ -178,37 +173,72 @@ pub fn encrypt_file_to_attachment(
 
     fs::create_dir_all(attachments_dir)?;
     let dest = attachment_blob_path(attachments_dir, &attachment_id)?;
-    let tmp = PathBuf::from(format!("{}.tmp", dest.display()));
+    let tmp = unique_temp_path(&dest, "tmp");
     let write_res = (|| -> Result<(), AttachmentError> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        f.write_all(ATTACHMENT_MAGIC)?;
-        f.write_all(&nonce_bytes)?;
-        f.write_all(&ciphertext)?;
-        f.sync_all()?;
+        {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)?;
+            f.write_all(ATTACHMENT_MAGIC)?;
+            f.write_all(&nonce_bytes)?;
+            f.write_all(&ciphertext)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, &dest)?;
         Ok(())
     })();
 
     match write_res {
-        Ok(()) => {
-            fs::rename(&tmp, &dest)?;
-            Ok(AttachmentMeta {
-                id: attachment_id,
-                filename,
-                mime_type,
-                size_bytes: plaintext.len() as u64,
-                sha256,
-                created_at: Utc::now().to_rfc3339(),
-            })
-        }
+        Ok(()) => Ok(AttachmentMeta {
+            id: attachment_id,
+            filename,
+            mime_type,
+            size_bytes: plaintext.len() as u64,
+            sha256,
+            created_at: Utc::now().to_rfc3339(),
+        }),
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             Err(e)
         }
     }
+}
+
+/// Encrypts an arbitrary user file (<= 50 MiB) into `<attachments_dir>/<uuid>.ivatt`
+/// using per-attachment HKDF-SHA256 key + AES-256-GCM with metadata AAD.
+pub fn encrypt_file_to_attachment(
+    src_path: &Path,
+    attachments_dir: &Path,
+    item_id: &str,
+    vault_key: &SecretKey256,
+) -> Result<AttachmentMeta, AttachmentError> {
+    let meta_fs = fs::metadata(src_path)?;
+    if !meta_fs.is_file() {
+        return Err(AttachmentError::InvalidFormat);
+    }
+    let size_bytes = meta_fs.len();
+    if size_bytes > MAX_ATTACHMENT_BYTES {
+        return Err(AttachmentError::FileTooLarge);
+    }
+
+    let filename = src_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("attachment.bin")
+        .to_string();
+    let mime_type = guess_mime_type(src_path).to_string();
+
+    // Bounded read (MAX_ATTACHMENT_BYTES + 1) to prevent TOCTOU OOM if source grows while reading
+    let file = File::open(src_path)?;
+    let mut buf = Zeroizing::new(Vec::with_capacity(size_bytes.min(MAX_ATTACHMENT_BYTES) as usize));
+    file.take(MAX_ATTACHMENT_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_ATTACHMENT_BYTES {
+        return Err(AttachmentError::FileTooLarge);
+    }
+
+    encrypt_bytes_to_attachment(&buf, filename, mime_type, attachments_dir, item_id, vault_key)
 }
 
 /// Decrypts `<attachments_dir>/<id>.ivatt` into `Zeroizing<Vec<u8>>`, verifying both
@@ -220,11 +250,18 @@ pub fn decrypt_attachment_bytes(
     vault_key: &SecretKey256,
 ) -> Result<Zeroizing<Vec<u8>>, AttachmentError> {
     let path = attachment_blob_path(attachments_dir, &meta.id)?;
-    if !path.exists() {
-        return Err(AttachmentError::NotFound);
+    let fmeta = match fs::metadata(&path) {
+        Ok(m) if m.is_file() => m,
+        _ => return Err(AttachmentError::NotFound),
+    };
+    let max_disk_bytes = MAX_ATTACHMENT_BYTES + ATTACHMENT_MAGIC.len() as u64 + NONCE_LEN as u64 + 16;
+    if fmeta.len() > max_disk_bytes {
+        return Err(AttachmentError::InvalidFormat);
     }
-    let raw = fs::read(&path)?;
-    if raw.len() < ATTACHMENT_MAGIC.len() + NONCE_LEN + 16 {
+    let file = File::open(&path)?;
+    let mut raw = Vec::with_capacity(fmeta.len() as usize);
+    file.take(max_disk_bytes + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > max_disk_bytes || raw.len() < ATTACHMENT_MAGIC.len() + NONCE_LEN + 16 {
         return Err(AttachmentError::InvalidFormat);
     }
     if &raw[0..8] != ATTACHMENT_MAGIC {
@@ -266,36 +303,41 @@ pub fn export_attachment_to_file(
     dest_path: &Path,
 ) -> Result<(), AttachmentError> {
     let plain = decrypt_attachment_bytes(attachments_dir, item_id, meta, vault_key)?;
-    if let Some(parent) = dest_path.parent() {
+    if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let tmp = PathBuf::from(format!("{}.ironvault.tmp", dest_path.display()));
+    let tmp = unique_temp_path(dest_path, "ironvault.tmp");
     let res = (|| -> Result<(), AttachmentError> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        f.write_all(&plain)?;
-        f.sync_all()?;
+        {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)?;
+            f.write_all(&plain)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, dest_path)?;
         Ok(())
     })();
-    match res {
-        Ok(()) => {
-            fs::rename(&tmp, dest_path)?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
+    if res.is_err() {
+        // Ensure plaintext temp file is NEVER left on disk if write or rename fails
+        let _ = fs::remove_file(&tmp);
     }
+    res
 }
 
-/// Removes `<attachments_dir>/<id>.ivatt` from disk (ignores missing file).
+/// Removes `<attachments_dir>/<id>.ivatt` from disk, retrying briefly for transient Windows sharing locks.
 pub fn delete_attachment_blob(attachments_dir: &Path, attachment_id: &str) {
     if let Ok(p) = attachment_blob_path(attachments_dir, attachment_id) {
-        let _ = fs::remove_file(p);
+        for attempt in 0..5 {
+            match fs::remove_file(&p) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => std::thread::sleep(Duration::from_millis(60)),
+                Err(_) => return,
+            }
+        }
     }
 }
 

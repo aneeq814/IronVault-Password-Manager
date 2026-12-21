@@ -180,10 +180,36 @@ export default function App() {
   const [queuedAutotypeTarget, setQueuedAutotypeTarget] = useState<CapturedWindow | null>(null);
   const [hasQueuedAutotype, setHasQueuedAutotype] = useState(false);
   const [pendingPairReq, setPendingPairReq] = useState<PendingPairRequestDto | null>(null);
+  const [pairCountdown, setPairCountdown] = useState(0);
   const [pairDecisionBusy, setPairDecisionBusy] = useState(false);
+  const [oneTimeRecoveryModal, setOneTimeRecoveryModal] = useState<{
+    title: string;
+    codes: string[];
+  } | null>(null);
+  const [oneTimeRecoveryConfirmed, setOneTimeRecoveryConfirmed] = useState(false);
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [trashBusy, setTrashBusy] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const newMenuContainerRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const refreshSeqRef = useRef(0);
+  const modalOpenRef = useRef(false);
+
+  useEffect(() => {
+    modalOpenRef.current = !!(
+      repromptReq ||
+      autotypeOpen ||
+      pendingPairReq ||
+      oneTimeRecoveryModal
+    );
+  }, [repromptReq, autotypeOpen, pendingPairReq, oneTimeRecoveryModal]);
+
+  const navigateTo = useCallback((nextNav: NavSection) => {
+    setDraftNewItem(null);
+    setNewMenuOpen(false);
+    setNav(nextNav);
+  }, []);
 
   const showToast = useCallback((text: string, tone: "info" | "error" = "info") => {
     if (toastTimerRef.current) {
@@ -196,16 +222,26 @@ export default function App() {
   }, []);
 
   const wipeUiSecrets = useCallback(() => {
+    refreshSeqRef.current++;
     setItems([]);
     setMediaItems([]);
     setFolders([]);
+    setNav({ kind: "all" });
     setSelectedId(null);
     setDraftNewItem(null);
     setSearch("");
     setNewMenuOpen(false);
+    setAddingFolder(false);
+    setNewFolderName("");
     setRepromptReq(null);
     setAutotypeOpen(false);
+    setAutotypeTarget(null);
+    setQueuedAutotypeTarget(null);
+    setHasQueuedAutotype(false);
     setPendingPairReq(null);
+    setPairCountdown(0);
+    setOneTimeRecoveryModal(null);
+    void api.clearPendingAutotype().catch(() => {});
   }, []);
 
   const requestReprompt = useCallback(
@@ -220,22 +256,47 @@ export default function App() {
     [],
   );
 
-  const refreshAll = useCallback(async () => {
-    const st = await api.getVaultStatus();
-    setStatus(st);
-    if (st.state === "unlocked") {
-      const [loadedItems, loadedMedia, loadedFolders] = await Promise.all([
-        api.getItems(),
-        api.getMediaItems(),
-        api.getFolders(),
-      ]);
-      setItems(loadedItems);
-      setMediaItems(loadedMedia);
-      setFolders(loadedFolders);
-    } else {
-      wipeUiSecrets();
+  const loadNextPendingPair = useCallback(async () => {
+    try {
+      const list = await api.getPendingBrowserPairRequests();
+      if (list.length > 0) {
+        setPendingPairReq(list[0]);
+        setPairCountdown(Math.max(1, list[0].expires_in_secs));
+      } else {
+        setPendingPairReq(null);
+        setPairCountdown(0);
+      }
+    } catch {
+      setPendingPairReq(null);
+      setPairCountdown(0);
     }
-  }, [wipeUiSecrets]);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    try {
+      const st = await api.getVaultStatus();
+      if (seq !== refreshSeqRef.current) return;
+      setStatus(st);
+      if (st.state === "unlocked") {
+        const [loadedItems, loadedMedia, loadedFolders] = await Promise.all([
+          api.getItems(),
+          api.getMediaItems(),
+          api.getFolders(),
+        ]);
+        if (seq !== refreshSeqRef.current) return;
+        setItems(loadedItems);
+        setMediaItems(loadedMedia);
+        setFolders(loadedFolders);
+      } else {
+        wipeUiSecrets();
+      }
+    } catch (e) {
+      if (seq === refreshSeqRef.current) {
+        showToast(String(e), "error");
+      }
+    }
+  }, [wipeUiSecrets, showToast]);
 
   useEffect(() => {
     void refreshAll();
@@ -259,6 +320,8 @@ export default function App() {
     });
 
     const unlistenSummonPromise = listen("summon-search", () => {
+      // Do not tear down active security modals or one-time recovery code displays
+      if (modalOpenRef.current) return;
       setNav((prev) =>
         prev.kind === "audit" ||
         prev.kind === "generator" ||
@@ -272,6 +335,10 @@ export default function App() {
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
       }, 50);
+    });
+
+    const unlistenWokenPromise = listen("window-woken", () => {
+      // Tray / single-instance wake: preserve the active view and any open one-time dialogs
     });
 
     const unlistenAutotypePromise = listen<CapturedWindow | null>(
@@ -296,6 +363,7 @@ export default function App() {
       (event) => {
         if (event.payload) {
           setPendingPairReq(event.payload);
+          setPairCountdown(Math.max(1, event.payload.expires_in_secs));
         }
       },
     );
@@ -307,11 +375,73 @@ export default function App() {
     return () => {
       void unlistenLockPromise.then((fn) => fn());
       void unlistenSummonPromise.then((fn) => fn());
+      void unlistenWokenPromise.then((fn) => fn());
       void unlistenAutotypePromise.then((fn) => fn());
       void unlistenPairPromise.then((fn) => fn());
       void unlistenVaultUpdatedPromise.then((fn) => fn());
     };
   }, [wipeUiSecrets, showToast, refreshAll]);
+
+  // Surface any queued browser pairing requests as soon as the vault unlocks
+  useEffect(() => {
+    if (status?.state === "unlocked") {
+      void loadNextPendingPair();
+    }
+  }, [status?.state, loadNextPendingPair]);
+
+  // Countdown timer & Escape dismissal for the Browser Extension Pairing modal
+  const hasPendingPair = !!pendingPairReq;
+  useEffect(() => {
+    if (!hasPendingPair) return;
+    const t = window.setInterval(() => {
+      setPairCountdown((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(t);
+          void loadNextPendingPair();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [hasPendingPair, pendingPairReq?.pending_id, loadNextPendingPair]);
+
+  useEffect(() => {
+    if (!pendingPairReq) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !pairDecisionBusy) {
+        e.preventDefault();
+        e.stopPropagation();
+        setPendingPairReq(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [pendingPairReq, pairDecisionBusy]);
+
+  // Close `+ New` dropdown on outside click or Escape
+  useEffect(() => {
+    if (!newMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        newMenuContainerRef.current &&
+        !newMenuContainerRef.current.contains(e.target as Node)
+      ) {
+        setNewMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setNewMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [newMenuOpen]);
 
   // If Global Auto-Type was triggered while locked, open picker immediately once unlocked
   useEffect(() => {
@@ -365,10 +495,14 @@ export default function App() {
   );
 
   const handleLockNow = async () => {
-    await api.lockVault();
-    wipeUiSecrets();
-    setStatus(await api.getVaultStatus());
-    showToast("Vault locked and memory zeroized");
+    try {
+      await api.lockVault();
+      wipeUiSecrets();
+      setStatus(await api.getVaultStatus());
+      showToast("Vault locked and memory zeroized");
+    } catch (e) {
+      showToast(String(e), "error");
+    }
   };
 
   const activeItems = useMemo(
@@ -406,7 +540,7 @@ export default function App() {
       });
     }
 
-    return byNav.filter((it) => {
+    const matched = byNav.filter((it) => {
       if (it.title.toLowerCase().includes(q)) return true;
       if (it.tags.some((t) => t.toLowerCase().includes(q))) return true;
       if (it.data.type === "login") {
@@ -426,6 +560,10 @@ export default function App() {
         if (it.data.phone.toLowerCase().includes(q)) return true;
       }
       return false;
+    });
+    return matched.sort((a, b) => {
+      if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+      return a.title.localeCompare(b.title);
     });
   }, [activeItems, trashedItems, nav, search]);
 
@@ -507,7 +645,7 @@ export default function App() {
 
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === "k") {
         e.preventDefault();
-        if (status?.state === "unlocked") {
+        if (status?.state === "unlocked" && !modalOpenRef.current) {
           setNav((prev) =>
             prev.kind === "audit" ||
             prev.kind === "generator" ||
@@ -528,15 +666,26 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === "l") {
         e.preventDefault();
         if (status?.state === "unlocked" || status?.state === "pending_totp") {
-          void api.lockVault().then(() => {
-            wipeUiSecrets();
-            return api.getVaultStatus().then(setStatus);
-          });
+          void api
+            .lockVault()
+            .then(() => {
+              wipeUiSecrets();
+              return api.getVaultStatus().then(setStatus);
+            })
+            .catch((err) => showToast(String(err), "error"));
         }
         return;
       }
 
-      if (status?.state !== "unlocked" || repromptReq || autotypeOpen) return;
+      if (
+        status?.state !== "unlocked" ||
+        repromptReq ||
+        autotypeOpen ||
+        pendingPairReq ||
+        oneTimeRecoveryModal
+      ) {
+        return;
+      }
       if (isEditableTarget(e.target)) return;
 
       const inItemList =
@@ -563,7 +712,15 @@ export default function App() {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && selectedItem && selectedItem.id) {
+      if (
+        inItemList &&
+        nav.kind !== "trash" &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        selectedItem &&
+        selectedItem.id &&
+        selectedItem.deleted_at === null
+      ) {
         if (key === "u") {
           e.preventDefault();
           void handleShortcutCopyField(selectedItem, "username");
@@ -585,8 +742,11 @@ export default function App() {
   }, [
     status?.state,
     wipeUiSecrets,
+    showToast,
     repromptReq,
     autotypeOpen,
+    pendingPairReq,
+    oneTimeRecoveryModal,
     nav.kind,
     filteredItems,
     selectedId,
@@ -605,13 +765,20 @@ export default function App() {
 
   const handleCreateFolder = async () => {
     const name = newFolderName.trim();
-    if (!name) return;
-    const f = await api.createFolder(name);
-    setNewFolderName("");
-    setAddingFolder(false);
-    await refreshAll();
-    setNav({ kind: "folder", folderId: f.id });
-    showToast(`Folder "${f.name}" created`);
+    if (!name || folderBusy) return;
+    setFolderBusy(true);
+    try {
+      const f = await api.createFolder(name);
+      setNewFolderName("");
+      setAddingFolder(false);
+      await refreshAll();
+      navigateTo({ kind: "folder", folderId: f.id });
+      showToast(`Folder "${f.name}" created`);
+    } catch (e) {
+      showToast(String(e), "error");
+    } finally {
+      setFolderBusy(false);
+    }
   };
 
   if (!status) {
@@ -731,14 +898,14 @@ export default function App() {
               <div className="space-y-0.5">
                 <NavButton
                   active={nav.kind === "all"}
-                  onClick={() => setNav({ kind: "all" })}
+                  onClick={() => navigateTo({ kind: "all" })}
                   icon={<Layers className="h-4 w-4" />}
                   label="All Items"
                   badge={activeItems.length}
                 />
                 <NavButton
                   active={nav.kind === "favorites"}
-                  onClick={() => setNav({ kind: "favorites" })}
+                  onClick={() => navigateTo({ kind: "favorites" })}
                   icon={<Star className="h-4 w-4 text-amber-400" />}
                   label="Favorites"
                   badge={activeItems.filter((i) => i.favorite).length}
@@ -751,35 +918,35 @@ export default function App() {
               <div className="space-y-0.5">
                 <NavButton
                   active={nav.kind === "type" && nav.itemType === "login"}
-                  onClick={() => setNav({ kind: "type", itemType: "login" })}
+                  onClick={() => navigateTo({ kind: "type", itemType: "login" })}
                   icon={<KeyRound className="h-4 w-4 text-cyan-400" />}
                   label="Logins"
                   badge={activeItems.filter((i) => i.data.type === "login").length}
                 />
                 <NavButton
                   active={nav.kind === "type" && nav.itemType === "card"}
-                  onClick={() => setNav({ kind: "type", itemType: "card" })}
+                  onClick={() => navigateTo({ kind: "type", itemType: "card" })}
                   icon={<CreditCard className="h-4 w-4 text-emerald-400" />}
                   label="Cards"
                   badge={activeItems.filter((i) => i.data.type === "card").length}
                 />
                 <NavButton
                   active={nav.kind === "type" && nav.itemType === "secure_note"}
-                  onClick={() => setNav({ kind: "type", itemType: "secure_note" })}
+                  onClick={() => navigateTo({ kind: "type", itemType: "secure_note" })}
                   icon={<FileText className="h-4 w-4 text-violet-400" />}
                   label="Secure Notes"
                   badge={activeItems.filter((i) => i.data.type === "secure_note").length}
                 />
                 <NavButton
                   active={nav.kind === "type" && nav.itemType === "recovery_key"}
-                  onClick={() => setNav({ kind: "type", itemType: "recovery_key" })}
+                  onClick={() => navigateTo({ kind: "type", itemType: "recovery_key" })}
                   icon={<Shield className="h-4 w-4 text-amber-400" />}
                   label="Keys & Seeds"
                   badge={activeItems.filter((i) => i.data.type === "recovery_key").length}
                 />
                 <NavButton
                   active={nav.kind === "type" && nav.itemType === "identity"}
-                  onClick={() => setNav({ kind: "type", itemType: "identity" })}
+                  onClick={() => navigateTo({ kind: "type", itemType: "identity" })}
                   icon={<UserSquare2 className="h-4 w-4 text-sky-400" />}
                   label="Identities"
                   badge={activeItems.filter((i) => i.data.type === "identity").length}
@@ -792,14 +959,14 @@ export default function App() {
               <div className="space-y-0.5">
                 <NavButton
                   active={nav.kind === "authenticator"}
-                  onClick={() => setNav({ kind: "authenticator" })}
+                  onClick={() => navigateTo({ kind: "authenticator" })}
                   icon={<Smartphone className="h-4 w-4 text-cyan-400" />}
                   label="Authenticator"
                   badge={authenticatorCount}
                 />
                 <NavButton
                   active={nav.kind === "media"}
-                  onClick={() => setNav({ kind: "media" })}
+                  onClick={() => navigateTo({ kind: "media" })}
                   icon={<Images className="h-4 w-4 text-pink-400" />}
                   label="Photos & Videos"
                   badge={activeMediaCount}
@@ -850,7 +1017,7 @@ export default function App() {
                     <div className="flex-1 min-w-0">
                       <NavButton
                         active={nav.kind === "folder" && nav.folderId === f.id}
-                        onClick={() => setNav({ kind: "folder", folderId: f.id })}
+                        onClick={() => navigateTo({ kind: "folder", folderId: f.id })}
                         icon={<FolderIcon className="h-3.5 w-3.5 text-zinc-400" />}
                         label={f.name}
                         badge={activeItems.filter((i) => i.folder_id === f.id).length}
@@ -858,12 +1025,24 @@ export default function App() {
                     </div>
                     <button
                       type="button"
+                      disabled={folderBusy}
                       onClick={async () => {
-                        await api.deleteFolder(f.id);
-                        if (nav.kind === "folder" && nav.folderId === f.id) {
-                          setNav({ kind: "all" });
+                        if (folderBusy) return;
+                        setFolderBusy(true);
+                        try {
+                          await api.deleteFolder(f.id);
+                          setDraftNewItem((prev) =>
+                            prev && prev.folder_id === f.id ? { ...prev, folder_id: null } : prev,
+                          );
+                          if (nav.kind === "folder" && nav.folderId === f.id) {
+                            navigateTo({ kind: "all" });
+                          }
+                          await refreshAll();
+                        } catch (e) {
+                          showToast(String(e), "error");
+                        } finally {
+                          setFolderBusy(false);
                         }
-                        await refreshAll();
                       }}
                       className="hidden group-hover:block p-1 text-zinc-600 hover:text-red-400 cursor-pointer"
                       title="Delete Folder"
@@ -877,26 +1056,26 @@ export default function App() {
               <div className="mt-auto pt-4 border-t border-zinc-800/80 space-y-0.5">
                 <NavButton
                   active={nav.kind === "audit"}
-                  onClick={() => setNav({ kind: "audit" })}
+                  onClick={() => navigateTo({ kind: "audit" })}
                   icon={<Activity className="h-4 w-4 text-emerald-400" />}
                   label="Vault Health Audit"
                 />
                 <NavButton
                   active={nav.kind === "generator"}
-                  onClick={() => setNav({ kind: "generator" })}
+                  onClick={() => navigateTo({ kind: "generator" })}
                   icon={<Dice5 className="h-4 w-4 text-cyan-400" />}
                   label="Password Generator"
                 />
                 <NavButton
                   active={nav.kind === "trash"}
-                  onClick={() => setNav({ kind: "trash" })}
+                  onClick={() => navigateTo({ kind: "trash" })}
                   icon={<Trash2 className="h-4 w-4 text-zinc-400" />}
                   label="Trash"
                   badge={trashedItems.length}
                 />
                 <NavButton
                   active={nav.kind === "settings"}
-                  onClick={() => setNav({ kind: "settings" })}
+                  onClick={() => navigateTo({ kind: "settings" })}
                   icon={<Settings className="h-4 w-4 text-zinc-400" />}
                   label="Settings"
                 />
@@ -936,6 +1115,8 @@ export default function App() {
                       setSelectedId(itemId);
                       setNav({ kind: "all" });
                     }}
+                    onRequestReprompt={requestReprompt}
+                    onRefreshAll={refreshAll}
                     onToast={showToast}
                   />
                 )}
@@ -945,6 +1126,10 @@ export default function App() {
                     onRefreshAll={refreshAll}
                     onCopy={handleProtectedCopy}
                     onToast={showToast}
+                    onShowRecoveryCodes={(codes, title) => {
+                      setOneTimeRecoveryConfirmed(false);
+                      setOneTimeRecoveryModal({ codes, title });
+                    }}
                   />
                 )}
               </div>
@@ -978,19 +1163,28 @@ export default function App() {
                       trashedItems.length > 0 && (
                         <button
                           type="button"
+                          disabled={trashBusy}
                           onClick={async () => {
-                            const n = await api.emptyTrash();
-                            setSelectedId(null);
-                            await refreshAll();
-                            showToast(`Permanently purged ${n} item(s)`);
+                            if (trashBusy) return;
+                            setTrashBusy(true);
+                            try {
+                              const n = await api.emptyTrash();
+                              setSelectedId(null);
+                              await refreshAll();
+                              showToast(`Permanently purged ${n} item(s)`);
+                            } catch (e) {
+                              showToast(String(e), "error");
+                            } finally {
+                              setTrashBusy(false);
+                            }
                           }}
-                          className="shrink-0 rounded-lg border border-red-900 bg-red-950/60 px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/60 cursor-pointer"
+                          className="shrink-0 rounded-lg border border-red-900 bg-red-950/60 px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/60 disabled:opacity-50 cursor-pointer"
                         >
                           Empty
                         </button>
                       )
                     ) : (
-                      <div className="relative">
+                      <div className="relative" ref={newMenuContainerRef}>
                         <button
                           type="button"
                           onClick={() => setNewMenuOpen((o) => !o)}
@@ -1137,28 +1331,53 @@ export default function App() {
                       setDraftNewItem(null);
                       setSelectedId(null);
                     }}
-                    disableEscapeClose={!!repromptReq || autotypeOpen || newMenuOpen || !!pendingPairReq}
+                    disableEscapeClose={
+                      !!repromptReq ||
+                      autotypeOpen ||
+                      newMenuOpen ||
+                      !!pendingPairReq ||
+                      !!oneTimeRecoveryModal
+                    }
                     onCancelNew={() => setDraftNewItem(null)}
                     onToggleFavorite={async (id) => {
-                      await api.toggleFavorite(id);
-                      await refreshAll();
+                      try {
+                        await api.toggleFavorite(id);
+                        await refreshAll();
+                      } catch (e) {
+                        showToast(String(e), "error");
+                      }
                     }}
                     onSoftDelete={async (id) => {
-                      await api.softDeleteItem(id);
-                      setSelectedId(null);
-                      await refreshAll();
-                      showToast("Moved item to Trash (30-day retention)");
+                      try {
+                        await api.softDeleteItem(id);
+                        setSelectedId(null);
+                        await refreshAll();
+                        showToast("Moved item to Trash (30-day retention)");
+                      } catch (e) {
+                        showToast(String(e), "error");
+                      }
                     }}
                     onRestore={async (id) => {
-                      await api.restoreItem(id);
-                      await refreshAll();
-                      showToast("Item restored from Trash");
+                      try {
+                        await api.restoreItem(id);
+                        if (nav.kind === "trash") {
+                          setSelectedId(null);
+                        }
+                        await refreshAll();
+                        showToast("Item restored from Trash");
+                      } catch (e) {
+                        showToast(String(e), "error");
+                      }
                     }}
                     onPurge={async (id) => {
-                      await api.purgeItem(id);
-                      setSelectedId(null);
-                      await refreshAll();
-                      showToast("Item permanently purged");
+                      try {
+                        await api.purgeItem(id);
+                        setSelectedId(null);
+                        await refreshAll();
+                        showToast("Item permanently purged");
+                      } catch (e) {
+                        showToast(String(e), "error");
+                      }
                     }}
                     onCopy={handleProtectedCopy}
                     onRefreshAll={refreshAll}
@@ -1177,6 +1396,7 @@ export default function App() {
       {autotypeOpen && status.state === "unlocked" && (
         <AutoTypePickerModal
           initialTarget={autotypeTarget}
+          suspended={!!repromptReq || !!pendingPairReq || !!oneTimeRecoveryModal}
           onRequestReprompt={requestReprompt}
           onClose={() => {
             setAutotypeOpen(false);
@@ -1195,7 +1415,11 @@ export default function App() {
           onSuccess={async () => {
             const cb = repromptReq.onCleared;
             setRepromptReq(null);
-            await cb();
+            try {
+              await cb();
+            } catch (e) {
+              showToast(String(e), "error");
+            }
           }}
           onCancel={() => setRepromptReq(null)}
         />
@@ -1203,18 +1427,37 @@ export default function App() {
 
       {/* Browser Extension Pairing Approval Modal */}
       {pendingPairReq && status?.state === "unlocked" && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-cyan-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-              <ShieldCheck className="h-4 w-4 text-cyan-400" />
-              Pair Browser Extension (Offline Pipe)
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => {
+            if (!pairDecisionBusy) setPendingPairReq(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-cyan-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                <ShieldCheck className="h-4 w-4 text-cyan-400" />
+                Pair Browser Extension (Offline Pipe)
+              </div>
+              <button
+                type="button"
+                disabled={pairDecisionBusy}
+                onClick={() => setPendingPairReq(null)}
+                className="text-zinc-500 hover:text-zinc-200 disabled:opacity-40 cursor-pointer"
+                title="Dismiss (Esc)"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
               A local browser extension wants to pair with your IronVault over Windows Native Messaging. Verify that the 6-digit code below matches the code shown in your browser popup before approving:
             </p>
             <div className="rounded-xl border border-cyan-500/30 bg-zinc-950 p-4 text-center space-y-1">
               <div className="text-[10px] uppercase tracking-wider text-zinc-500">
-                Verification Code
+                Verification Code {pairCountdown > 0 ? `• expires in ${pairCountdown}s` : ""}
               </div>
               <div className="font-mono text-3xl font-bold tracking-widest text-cyan-300">
                 {pendingPairReq.verification_code}
@@ -1246,13 +1489,15 @@ export default function App() {
                   setPairDecisionBusy(true);
                   try {
                     await api.denyBrowserPair(pendingPairReq.pending_id);
-                    setPendingPairReq(null);
                     showToast("Denied browser extension pairing request");
+                  } catch (e) {
+                    showToast(String(e), "error");
                   } finally {
                     setPairDecisionBusy(false);
+                    await loadNextPendingPair();
                   }
                 }}
-                className="rounded-lg border border-red-900/70 bg-red-950/40 px-3.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/50 cursor-pointer"
+                className="rounded-lg border border-red-900/70 bg-red-950/40 px-3.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/50 disabled:opacity-50 cursor-pointer"
               >
                 Deny
               </button>
@@ -1263,11 +1508,19 @@ export default function App() {
                   setPairDecisionBusy(true);
                   try {
                     const paired = await api.approveBrowserPair(pendingPairReq.pending_id);
-                    setPendingPairReq(null);
                     await refreshAll();
                     showToast(`Paired "${paired.name}" cleanly with AES-256-GCM`);
+                    await loadNextPendingPair();
                   } catch (e) {
                     showToast(String(e), "error");
+                    const msg = String(e).toLowerCase();
+                    if (
+                      msg.includes("expired") ||
+                      msg.includes("not found") ||
+                      msg.includes("already")
+                    ) {
+                      await loadNextPendingPair();
+                    }
                   } finally {
                     setPairDecisionBusy(false);
                   }
@@ -1275,6 +1528,80 @@ export default function App() {
                 className="rounded-lg bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
               >
                 {pairDecisionBusy ? "Approving…" : "Approve Pairing"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hoisted One-Time 2FA Recovery Codes Modal (survives navigation / window wake) */}
+      {oneTimeRecoveryModal && status?.state === "unlocked" && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-amber-500/40 bg-zinc-900 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className="h-6 w-6 shrink-0 text-amber-400" />
+              <div>
+                <h2 className="text-base font-semibold text-zinc-100">
+                  {oneTimeRecoveryModal.title}
+                </h2>
+                <p className="mt-1 text-xs text-zinc-400">
+                  These {oneTimeRecoveryModal.codes.length} single-use codes are shown{" "}
+                  <strong className="text-amber-300">ONLY ONCE</strong>. Only their salted cryptographic hashes are stored inside your vault. Write down or print them safely before closing.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-4 font-mono text-xs text-zinc-100">
+              {oneTimeRecoveryModal.codes.map((code, i) => (
+                <div
+                  key={code}
+                  className="flex items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-900/70 px-3 py-2"
+                >
+                  <span className="text-zinc-500 mr-2">{i + 1}.</span>
+                  <span className="tracking-wider text-cyan-300 selectable">{code}</span>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  void handleProtectedCopy(
+                    oneTimeRecoveryModal.codes.join("\n"),
+                    `All ${oneTimeRecoveryModal.codes.length} Recovery Codes`,
+                  )
+                }
+                className="rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+              >
+                Copy All
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+              >
+                Print
+              </button>
+            </div>
+            <label className="flex items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2.5 text-xs text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={oneTimeRecoveryConfirmed}
+                onChange={(e) => setOneTimeRecoveryConfirmed(e.target.checked)}
+                className="h-4 w-4 accent-cyan-500 cursor-pointer"
+              />
+              I have safely saved or printed these {oneTimeRecoveryModal.codes.length} recovery codes.
+            </label>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={!oneTimeRecoveryConfirmed}
+                onClick={() => {
+                  setOneTimeRecoveryModal(null);
+                  setOneTimeRecoveryConfirmed(false);
+                }}
+                className="rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-40 cursor-pointer"
+              >
+                Done
               </button>
             </div>
           </div>

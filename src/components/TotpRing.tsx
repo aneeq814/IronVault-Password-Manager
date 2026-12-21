@@ -14,7 +14,14 @@ export function TotpRing({ secretOrUri, onCopy }: TotpRingProps) {
 
   useEffect(() => {
     let mounted = true;
+    let inFlight = false;
+    let timerId: number | null = null;
+    setInfo(null);
+    setError(null);
+
     const refresh = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const res = await api.getItemTotp(secretOrUri);
         if (mounted) {
@@ -26,15 +33,22 @@ export function TotpRing({ secretOrUri, onCopy }: TotpRingProps) {
           setInfo(null);
           setError(String(err));
         }
+      } finally {
+        inFlight = false;
       }
     };
-    void refresh();
-    const timer = window.setInterval(() => {
+
+    const tick = () => {
+      if (!mounted) return;
       void refresh();
-    }, 1000);
+      const delay = Math.max(150, 1000 - (Date.now() % 1000) + 15);
+      timerId = window.setTimeout(tick, delay);
+    };
+
+    tick();
     return () => {
       mounted = false;
-      window.clearInterval(timer);
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [secretOrUri]);
 
@@ -52,13 +66,15 @@ export function TotpRing({ secretOrUri, onCopy }: TotpRingProps) {
 
   const radius = 14;
   const circumference = 2 * Math.PI * radius;
-  const progress = info.remaining_secs / Math.max(info.period, 1);
+  const progress = Math.max(0, Math.min(1, info.remaining_secs / Math.max(info.period, 1)));
   const dashOffset = circumference * (1 - progress);
   const isExpiring = info.remaining_secs <= 5;
   const formatted =
-    info.code.length === 6
-      ? `${info.code.slice(0, 3)} ${info.code.slice(3)}`
-      : info.code;
+    info.code.length === 8
+      ? `${info.code.slice(0, 4)} ${info.code.slice(4)}`
+      : info.code.length === 6
+        ? `${info.code.slice(0, 3)} ${info.code.slice(3)}`
+        : info.code;
 
   return (
     <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5">

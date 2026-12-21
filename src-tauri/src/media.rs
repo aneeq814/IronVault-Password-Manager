@@ -5,6 +5,7 @@ use aes_gcm::{
 use hkdf::Hkdf;
 use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +21,35 @@ pub const MEDIA_GCM_TAG_LEN: usize = 16;
 pub const DEFAULT_MEDIA_CHUNK_SIZE: u32 = 1024 * 1024; // 1 MiB
 pub const MAX_MEDIA_CHUNK_SIZE: u32 = 8 * 1024 * 1024; // 8 MiB safety cap
 pub const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024; // 2 MiB max thumbnail
+pub const MAX_RANGE_DECRYPT_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB hard per-request decrypt cap
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+    fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn unique_sibling_tmp(dest: &Path, tag: &str) -> PathBuf {
+    let mut os = OsString::from(dest.as_os_str());
+    os.push(format!(".{}.{}.tmp", tag, uuid::Uuid::new_v4().simple()));
+    PathBuf::from(os)
+}
 
 #[derive(Debug, Error)]
 pub enum MediaError {
@@ -132,8 +162,31 @@ impl MediaBlobHeader {
         }
     }
 
-    pub fn chunk_disk_offset(&self, chunk_index: u64) -> u64 {
-        MEDIA_HEADER_LEN as u64 + chunk_index * self.full_chunk_disk_len()
+    pub fn chunk_disk_offset(&self, chunk_index: u64) -> Result<u64, MediaError> {
+        chunk_index
+            .checked_mul(self.full_chunk_disk_len())
+            .and_then(|off| off.checked_add(MEDIA_HEADER_LEN as u64))
+            .ok_or(MediaError::InvalidHeader)
+    }
+
+    pub fn expected_total_disk_len(&self) -> Result<u64, MediaError> {
+        let overhead_per_chunk = (NONCE_LEN + MEDIA_GCM_TAG_LEN) as u64;
+        let num_chunks = self.num_chunks();
+        let total_overhead = num_chunks
+            .checked_mul(overhead_per_chunk)
+            .ok_or(MediaError::InvalidHeader)?;
+        (MEDIA_HEADER_LEN as u64)
+            .checked_add(self.plaintext_size)
+            .and_then(|v| v.checked_add(total_overhead))
+            .ok_or(MediaError::InvalidHeader)
+    }
+
+    pub fn validate_against_disk_len(&self, disk_len: u64) -> Result<(), MediaError> {
+        let expected = self.expected_total_disk_len()?;
+        if disk_len != expected {
+            return Err(MediaError::InvalidHeader);
+        }
+        Ok(())
     }
 }
 
@@ -215,7 +268,7 @@ fn derive_media_file_key(
     let mut okm = Zeroizing::new([0u8; KEY_LEN]);
     hk.expand(&info, &mut *okm)
         .map_err(|_| MediaError::KdfFailed)?;
-    Ok(SecretKey256::from_bytes(*okm))
+    Ok(SecretKey256::from_bytes_mut(&mut okm))
 }
 
 /// Constructs canonical AAD for a chunk binding magic, media_id, variant, header fields,
@@ -258,28 +311,20 @@ pub fn encrypt_file_to_blob(
 
     fs::create_dir_all(media_dir)?;
     let dest_path = media_file_path(media_dir, media_id, MediaVariant::Blob)?;
-    let tmp_path = PathBuf::from(format!("{}.tmp", dest_path.display()));
+    let mut tmp_guard = TempFileGuard::new(unique_sibling_tmp(&dest_path, "ivblob"));
 
-    let result = encrypt_reader_to_path(
+    encrypt_reader_to_path(
         &mut src,
         plaintext_size,
-        &tmp_path,
+        tmp_guard.path(),
         media_id,
         MediaVariant::Blob,
         vault_key,
         chunk_size,
-    );
-
-    match result {
-        Ok(()) => {
-            fs::rename(&tmp_path, &dest_path)?;
-            Ok(plaintext_size)
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(e)
-        }
-    }
+    )?;
+    fs::rename(tmp_guard.path(), &dest_path)?;
+    tmp_guard.disarm();
+    Ok(plaintext_size)
 }
 
 /// Atomically encrypts raw bytes (e.g. a thumbnail) into `<media_id>.ivthumb`.
@@ -297,29 +342,21 @@ pub fn encrypt_bytes_to_variant(
 
     fs::create_dir_all(media_dir)?;
     let dest_path = media_file_path(media_dir, media_id, variant)?;
-    let tmp_path = PathBuf::from(format!("{}.tmp", dest_path.display()));
+    let mut tmp_guard = TempFileGuard::new(unique_sibling_tmp(&dest_path, "ivvar"));
 
     let mut cursor = std::io::Cursor::new(plaintext);
-    let result = encrypt_reader_to_path(
+    encrypt_reader_to_path(
         &mut cursor,
         plaintext.len() as u64,
-        &tmp_path,
+        tmp_guard.path(),
         media_id,
         variant,
         vault_key,
         DEFAULT_MEDIA_CHUNK_SIZE,
-    );
-
-    match result {
-        Ok(()) => {
-            fs::rename(&tmp_path, &dest_path)?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(e)
-        }
-    }
+    )?;
+    fs::rename(tmp_guard.path(), &dest_path)?;
+    tmp_guard.disarm();
+    Ok(())
 }
 
 fn encrypt_reader_to_path<R: Read>(
@@ -382,11 +419,21 @@ fn encrypt_reader_to_path<R: Read>(
         return Err(MediaError::EncryptionFailed);
     }
 
+    // Probe 1 byte past expected EOF so a source file growing concurrently during import
+    // fails cleanly rather than being silently truncated (especially before delete_originals!).
+    let mut probe = [0u8; 1];
+    if reader.read(&mut probe)? > 0 {
+        return Err(MediaError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Source media file was modified while encrypting — aborting import to prevent truncation",
+        )));
+    }
+
     out.sync_all()?;
     Ok(())
 }
 
-/// Reads and validates the encrypted media header without decrypting chunks.
+/// Reads and validates the encrypted media header against the actual disk length without decrypting chunks.
 pub fn read_media_header(
     media_dir: &Path,
     media_id: &str,
@@ -397,10 +444,13 @@ pub fn read_media_header(
         return Err(MediaError::NotFound);
     }
     let mut f = File::open(&path)?;
+    let disk_len = f.metadata()?.len();
     let mut hdr_bytes = [0u8; MEDIA_HEADER_LEN];
     f.read_exact(&mut hdr_bytes)
         .map_err(|_| MediaError::InvalidHeader)?;
-    MediaBlobHeader::from_bytes(&hdr_bytes)
+    let header = MediaBlobHeader::from_bytes(&hdr_bytes)?;
+    header.validate_against_disk_len(disk_len)?;
+    Ok(header)
 }
 
 /// Decrypts an arbitrary inclusive byte range `[start..=end]` directly from the encrypted
@@ -420,10 +470,12 @@ pub fn decrypt_media_range(
     }
 
     let mut f = File::open(&path)?;
+    let disk_len = f.metadata()?.len();
     let mut hdr_bytes = [0u8; MEDIA_HEADER_LEN];
     f.read_exact(&mut hdr_bytes)
         .map_err(|_| MediaError::InvalidHeader)?;
     let header = MediaBlobHeader::from_bytes(&hdr_bytes)?;
+    header.validate_against_disk_len(disk_len)?;
     let total = header.plaintext_size;
 
     let file_key = derive_media_file_key(vault_key, &header.file_salt, media_id, variant)?;
@@ -443,10 +495,15 @@ pub fn decrypt_media_range(
         return Err(MediaError::InvalidRange);
     }
 
+    let range_len = end - start + 1;
+    if range_len > MAX_RANGE_DECRYPT_BYTES {
+        return Err(MediaError::InvalidRange);
+    }
+
     let chunk_size_u64 = header.chunk_size as u64;
     let first_chunk = start / chunk_size_u64;
     let last_chunk = end / chunk_size_u64;
-    let out_len = (end - start + 1) as usize;
+    let out_len = range_len as usize;
     let mut output = Vec::with_capacity(out_len);
 
     for chunk_index in first_chunk..=last_chunk {
@@ -479,7 +536,7 @@ fn decrypt_single_chunk(
     variant: MediaVariant,
     chunk_index: u64,
 ) -> Result<Zeroizing<Vec<u8>>, MediaError> {
-    let offset = header.chunk_disk_offset(chunk_index);
+    let offset = header.chunk_disk_offset(chunk_index)?;
     file.seek(SeekFrom::Start(offset))?;
 
     let mut nonce_bytes = [0u8; NONCE_LEN];
@@ -516,26 +573,30 @@ pub fn export_blob_to_file(
     }
 
     let mut f = File::open(&src_path)?;
+    let disk_len = f.metadata()?.len();
     let mut hdr_bytes = [0u8; MEDIA_HEADER_LEN];
     f.read_exact(&mut hdr_bytes)
         .map_err(|_| MediaError::InvalidHeader)?;
     let header = MediaBlobHeader::from_bytes(&hdr_bytes)?;
+    header.validate_against_disk_len(disk_len)?;
 
     let file_key = derive_media_file_key(vault_key, &header.file_salt, media_id, MediaVariant::Blob)?;
     let cipher = Aes256Gcm::new_from_slice(file_key.expose())
         .map_err(|_| MediaError::AuthenticationFailed)?;
 
     if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
     }
 
-    let tmp_path = PathBuf::from(format!("{}.ironvault.tmp", dest_path.display()));
-    let write_res = (|| -> Result<(), MediaError> {
+    // RAII guard ensures decrypted plaintext temp file is ALWAYS deleted if write OR fs::rename fails!
+    let mut tmp_guard = TempFileGuard::new(unique_sibling_tmp(dest_path, "ironvault"));
+    {
         let mut out = OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp_path)?;
+            .create_new(true)
+            .open(tmp_guard.path())?;
 
         let num_chunks = header.num_chunks();
         for chunk_index in 0..num_chunks {
@@ -550,17 +611,25 @@ pub fn export_blob_to_file(
             out.write_all(&plain)?;
         }
         out.sync_all()?;
-        Ok(())
-    })();
+    }
+    fs::rename(tmp_guard.path(), dest_path)?;
+    tmp_guard.disarm();
+    Ok(())
+}
 
-    match write_res {
-        Ok(()) => {
-            fs::rename(&tmp_path, dest_path)?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(e)
+/// Deletes a single media variant file with brief retry on transient Windows sharing violations.
+pub fn delete_media_variant(media_dir: &Path, media_id: &str, variant: MediaVariant) {
+    if let Ok(p) = media_file_path(media_dir, media_id, variant) {
+        for attempt in 0..5 {
+            match fs::remove_file(&p) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => {
+                    if attempt < 4 {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                }
+            }
         }
     }
 }
@@ -568,29 +637,33 @@ pub fn export_blob_to_file(
 /// Deletes both `.ivblob` and `.ivthumb` files for a purged media item (ignoring NotFound).
 pub fn delete_media_blobs(media_dir: &Path, media_id: &str) {
     for variant in [MediaVariant::Blob, MediaVariant::Thumb] {
-        if let Ok(p) = media_file_path(media_dir, media_id, variant) {
-            let _ = fs::remove_file(p);
-        }
+        delete_media_variant(media_dir, media_id, variant);
     }
 }
 
-/// Parses an HTTP `Range` header of the form `bytes=START-END` or `bytes=START-` or `bytes=-SUFFIX`.
+/// Parses an HTTP `Range` header of the form `bytes=START-END`, `bytes=START-`, or `bytes=-SUFFIX`
+/// (case-insensitive `bytes=` prefix), clamping ALL forms strictly to `max_window`.
 pub fn parse_http_range(range_header: &str, total_len: u64, max_window: u64) -> Option<(u64, u64)> {
-    if total_len == 0 {
+    if total_len == 0 || max_window == 0 {
         return None;
     }
-    let spec = range_header.trim().strip_prefix("bytes=")?;
+    let trimmed = range_header.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes=") {
+        return None;
+    }
+    let spec = &trimmed[6..];
     // Take first range if multiple are comma-separated
     let first = spec.split(',').next()?.trim();
     let (start_s, end_s) = first.split_once('-')?;
 
     if start_s.is_empty() {
-        // Suffix range: bytes=-N
+        // Suffix range: bytes=-N (clamped to max_window to prevent unbounded OOM allocation)
         let suffix: u64 = end_s.parse().ok()?;
         if suffix == 0 {
             return None;
         }
-        let start = total_len.saturating_sub(suffix);
+        let clamped_suffix = suffix.min(max_window);
+        let start = total_len.saturating_sub(clamped_suffix);
         let end = total_len - 1;
         return Some((start, end));
     }
@@ -600,14 +673,19 @@ pub fn parse_http_range(range_header: &str, total_len: u64, max_window: u64) -> 
         return None;
     }
 
+    let max_end = start
+        .saturating_add(max_window)
+        .saturating_sub(1)
+        .min(total_len - 1);
+
     let end = if end_s.is_empty() {
-        (start.saturating_add(max_window).saturating_sub(1)).min(total_len - 1)
+        max_end
     } else {
         let parsed_end: u64 = end_s.parse().ok()?;
         if parsed_end < start {
             return None;
         }
-        parsed_end.min(total_len - 1)
+        parsed_end.min(max_end)
     };
 
     Some((start, end))
@@ -736,5 +814,10 @@ mod tests {
         assert_eq!(parse_http_range("bytes=800-", 1000, 500), Some((800, 999)));
         assert_eq!(parse_http_range("bytes=-100", 1000, 500), Some((900, 999)));
         assert_eq!(parse_http_range("bytes=1000-", 1000, 500), None);
+        // Regression checks (HIGH-14): explicit end & suffix clamped to max_window, case-insensitive, max_window == 0 rejected
+        assert_eq!(parse_http_range("BYTES=0-9999", 10_000, 500), Some((0, 499)));
+        assert_eq!(parse_http_range("bytes=-9999", 10_000, 500), Some((9500, 9999)));
+        assert_eq!(parse_http_range("bytes=0-10", 1000, 0), None);
+        assert_eq!(parse_http_range("bytes=50-10", 1000, 500), None);
     }
 }

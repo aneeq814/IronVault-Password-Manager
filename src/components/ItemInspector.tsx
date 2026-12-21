@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ClipboardPaste,
@@ -95,6 +95,7 @@ export function ItemInspector({
   const [editing, setEditing] = useState(startInEdit);
   const [draft, setDraft] = useState<VaultItem | null>(item);
   const [unlockedItem, setUnlockedItem] = useState<VaultItem | null>(null);
+  const [grantExpiresAt, setGrantExpiresAt] = useState<number>(0);
   const [grantRemainingSecs, setGrantRemainingSecs] = useState<number>(0);
   const [tagsText, setTagsText] = useState("");
   const [patternsText, setPatternsText] = useState("");
@@ -106,8 +107,32 @@ export function ItemInspector({
   const [previewAtt, setPreviewAtt] = useState<AttachmentMeta | null>(null);
   const [confirmDiscardClose, setConfirmDiscardClose] = useState(false);
 
+  const currentItemIdRef = useRef<string | null>(item?.id ?? null);
+  const editingRef = useRef(editing);
+  const grantExpiresAtRef = useRef(grantExpiresAt);
+
+  useEffect(() => {
+    currentItemIdRef.current = item?.id ?? null;
+  }, [item?.id]);
+
+  useEffect(() => {
+    editingRef.current = editing;
+  }, [editing]);
+
+  useEffect(() => {
+    grantExpiresAtRef.current = grantExpiresAt;
+  }, [grantExpiresAt]);
+
+  const startGrantCountdown = (secs = 15) => {
+    const exp = Date.now() + secs * 1000;
+    grantExpiresAtRef.current = exp;
+    setGrantExpiresAt(exp);
+    setGrantRemainingSecs(secs);
+  };
+
   useEffect(() => {
     setUnlockedItem(null);
+    setGrantExpiresAt(0);
     setGrantRemainingSecs(0);
     setPreviewAtt(null);
     setConfirmDiscardClose(false);
@@ -121,9 +146,9 @@ export function ItemInspector({
     setEditing(startInEdit);
     setRevealed({});
     setShowHistory(false);
-  }, [item?.id, item?.data.type, startInEdit]);
+  }, [item?.id, item?.data.type, item?.created_at, startInEdit]);
 
-  // Keep draft synced when unlockedItem loads or attachments change on non-reprompt items
+  // Keep draft synced when unlockedItem loads or attachments/fields change on non-reprompt items
   useEffect(() => {
     if (!item || editing) return;
     if (unlockedItem && unlockedItem.id === item.id) {
@@ -141,23 +166,60 @@ export function ItemInspector({
     }
   }, [item, unlockedItem, editing]);
 
-  // Countdown timer for active 15s reprompt clearance
+  // Re-fetch unredacted item when an external vault update modifies an unlocked reprompt item
   useEffect(() => {
-    if (grantRemainingSecs <= 0) return;
-    const t = window.setInterval(() => {
-      setGrantRemainingSecs((prev) => {
-        if (prev <= 1) {
-          if (!editing) {
-            setUnlockedItem(null);
-            setRevealed({});
-          }
-          return 0;
+    if (!item || !item.id || !item.reprompt || editing) return;
+    if (!unlockedItem || unlockedItem.id !== item.id) return;
+    if (unlockedItem.updated_at === item.updated_at) return;
+    if (grantExpiresAtRef.current <= Date.now()) return;
+    let cancelled = false;
+    void api
+      .getItemUnredacted(item.id)
+      .then((fresh) => {
+        if (!cancelled && currentItemIdRef.current === item.id && !editingRef.current) {
+          setUnlockedItem(fresh);
         }
-        return prev - 1;
+      })
+      .catch(() => {
+        if (!cancelled && !editingRef.current) {
+          setUnlockedItem(null);
+          setGrantExpiresAt(0);
+          setGrantRemainingSecs(0);
+          setPreviewAtt(null);
+          setRevealed({});
+          setDraft(structuredClone(item));
+        }
       });
-    }, 1000);
+    return () => {
+      cancelled = true;
+    };
+  }, [item, unlockedItem, editing]);
+
+  // Pure timestamp-based countdown timer for active 15s reprompt clearance
+  useEffect(() => {
+    if (grantExpiresAt <= 0) {
+      setGrantRemainingSecs(0);
+      return;
+    }
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((grantExpiresAt - Date.now()) / 1000));
+      setGrantRemainingSecs(rem);
+      if (rem <= 0) {
+        setGrantExpiresAt(0);
+        if (!editingRef.current) {
+          setUnlockedItem(null);
+          setRevealed({});
+          setPreviewAtt(null);
+          if (item) {
+            setDraft(structuredClone(item));
+          }
+        }
+      }
+    };
+    tick();
+    const t = window.setInterval(tick, 500);
     return () => window.clearInterval(t);
-  }, [grantRemainingSecs, editing]);
+  }, [grantExpiresAt, item]);
 
   // Close item detail panel on Escape (only when not editing, no modal open, and focus not in a form input)
   useEffect(() => {
@@ -188,6 +250,7 @@ export function ItemInspector({
       e.preventDefault();
       setRevealed({});
       setUnlockedItem(null);
+      setGrantExpiresAt(0);
       setGrantRemainingSecs(0);
       setShowHistory(false);
       setPreviewAtt(null);
@@ -221,20 +284,58 @@ export function ItemInspector({
   const ensureRepromptThen = (
     actionLabel: string,
     fn: (freshItem: VaultItem) => Promise<void> | void,
+    options?: { forceFreshFetch?: boolean },
   ) => {
-    if (!item.reprompt || !item.id) {
-      void fn(draft);
+    const targetId = item.id;
+    const runSafely = async (resolved: VaultItem) => {
+      try {
+        await fn(resolved);
+      } catch (e) {
+        onToast(String(e), "error");
+      }
+    };
+    if (!item.reprompt || !targetId) {
+      void runSafely(draft);
       return;
     }
-    if (unlockedItem && grantRemainingSecs > 0) {
-      void fn(unlockedItem);
+    if (unlockedItem && unlockedItem.id === targetId && grantExpiresAtRef.current > Date.now()) {
+      if (options?.forceFreshFetch) {
+        void api
+          .getItemUnredacted(targetId)
+          .then((fresh) => {
+            if (currentItemIdRef.current !== targetId) return;
+            setUnlockedItem(fresh);
+            if (!editingRef.current) {
+              setDraft(structuredClone(fresh));
+            }
+            return runSafely(fresh);
+          })
+          .catch(() => {
+            // Clearance expired on backend: re-prompt cleanly
+            onRequestReprompt(targetId, item.title, actionLabel, async () => {
+              const full = await api.getItemUnredacted(targetId);
+              if (currentItemIdRef.current !== targetId) return;
+              setUnlockedItem(full);
+              if (!editingRef.current) {
+                setDraft(structuredClone(full));
+              }
+              startGrantCountdown(15);
+              await fn(full);
+            });
+          });
+      } else {
+        void runSafely(unlockedItem);
+      }
       return;
     }
-    onRequestReprompt(item.id, item.title, actionLabel, async () => {
-      const full = await api.getItemUnredacted(item.id);
+    onRequestReprompt(targetId, item.title, actionLabel, async () => {
+      const full = await api.getItemUnredacted(targetId);
+      if (currentItemIdRef.current !== targetId) return;
       setUnlockedItem(full);
-      setDraft(structuredClone(full));
-      setGrantRemainingSecs(15);
+      if (!editingRef.current) {
+        setDraft(structuredClone(full));
+      }
+      startGrantCountdown(15);
       await fn(full);
     });
   };
@@ -257,6 +358,7 @@ export function ItemInspector({
   const performClose = () => {
     setRevealed({});
     setUnlockedItem(null);
+    setGrantExpiresAt(0);
     setGrantRemainingSecs(0);
     setShowHistory(false);
     setPreviewAtt(null);
@@ -279,36 +381,56 @@ export function ItemInspector({
     folders.find((f) => f.id === item.folder_id)?.name ?? "No Folder";
 
   const handleSave = async () => {
-    if (!draft.title.trim()) return;
+    if (!draft.title.trim() || saving) return;
     setSaving(true);
     try {
-      const cleanedTags = tagsText
-        .split(",")
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const cleanedTags = Array.from(
+        new Set(
+          tagsText
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+        ),
+      );
       let nextDraft: VaultItem = { ...draft, tags: cleanedTags };
       if (nextDraft.data.type === "login") {
-        const cleanedPatterns = patternsText
-          .split(",")
-          .map((p) => p.trim())
+        const cleanedPatterns = Array.from(
+          new Set(
+            patternsText
+              .split(",")
+              .map((p) => p.trim())
+              .filter(Boolean),
+          ),
+        );
+        const cleanedUrls = nextDraft.data.urls
+          .map((u) => u.trim())
           .filter(Boolean);
+        const cleanedRules = (nextDraft.data.auto_type_rules ?? []).filter(
+          (r) => r.window_pattern.trim() || r.sequence.trim(),
+        );
         nextDraft = {
           ...nextDraft,
           data: {
             ...nextDraft.data,
+            urls: cleanedUrls,
             auto_type_window_patterns: cleanedPatterns,
+            auto_type_rules: cleanedRules,
           },
         };
       }
       await onSave(nextDraft);
       setEditing(false);
       setUnlockedItem(null);
+      setGrantExpiresAt(0);
       setGrantRemainingSecs(0);
+      setRevealed({});
+      setShowHistory(false);
+      setPreviewAtt(null);
     } catch (e) {
       const msg = String(e);
       if (msg.toLowerCase().includes("re-verification")) {
         onRequestReprompt(item.id, item.title, "save edits", async () => {
-          setGrantRemainingSecs(15);
+          startGrantCountdown(15);
           await handleSave();
         });
       } else {
@@ -319,67 +441,139 @@ export function ItemInspector({
     }
   };
 
-  const handleUploadAttachment = () => {
-    if (!item.id) return;
-    ensureRepromptThen("attach an encrypted file", async () => {
-      const picked = await api.pickOpenFile("Attach Encrypted Document (max 50 MB)");
-      if (!picked) return;
+  const handleUploadAttachment = async () => {
+    if (!item.id || attBusy) return;
+    const targetItemId = item.id;
+    let picked: string | null = null;
+    try {
+      picked = await api.pickOpenFile("Attach Encrypted Document (max 50 MB)");
+    } catch (err) {
+      onToast(String(err), "error");
+      return;
+    }
+    if (!picked || currentItemIdRef.current !== targetItemId) return;
+    const chosenPath = picked;
+
+    const doUpload = async () => {
       setAttBusy(true);
       try {
-        const updated = await api.addItemAttachment(item.id, picked);
-        setUnlockedItem(item.reprompt ? updated : null);
-        setDraft(structuredClone(updated));
+        const updated = await api.addItemAttachment(targetItemId, chosenPath);
+        if (currentItemIdRef.current === targetItemId) {
+          setUnlockedItem((prev) =>
+            item.reprompt ? (prev ? { ...prev, attachments: updated.attachments } : updated) : null,
+          );
+          setDraft((prev) =>
+            editingRef.current && prev
+              ? { ...prev, attachments: updated.attachments }
+              : structuredClone(updated),
+          );
+        }
         await onRefreshAll();
         onToast("Attachment encrypted with AES-256-GCM and saved");
       } catch (err) {
-        onToast(String(err), "error");
+        const msg = String(err);
+        if (msg.toLowerCase().includes("re-verification") && currentItemIdRef.current === targetItemId) {
+          onRequestReprompt(targetItemId, item.title, "attach an encrypted file", async () => {
+            startGrantCountdown(15);
+            await doUpload();
+          });
+        } else {
+          onToast(msg, "error");
+        }
       } finally {
         setAttBusy(false);
       }
-    });
+    };
+
+    ensureRepromptThen("attach an encrypted file", doUpload);
   };
 
-  const handleExportAttachment = (att: AttachmentMeta) => {
-    ensureRepromptThen(`export "${att.filename}"`, async () => {
+  const handleExportAttachment = async (att: AttachmentMeta) => {
+    if (!item.id || attBusy) return;
+    const targetItemId = item.id;
+    let dest: string | null = null;
+    try {
       const ext = att.filename.includes(".") ? att.filename.split(".").pop() ?? "" : "";
-      const dest = await api.pickSaveFile(
+      dest = await api.pickSaveFile(
         "Export Decrypted Attachment",
         att.filename,
         ext ? `${ext.toUpperCase()} File` : undefined,
         ext ? [ext] : undefined,
       );
-      if (!dest) return;
+    } catch (err) {
+      onToast(String(err), "error");
+      return;
+    }
+    if (!dest || currentItemIdRef.current !== targetItemId) return;
+    const chosenDest = dest;
+
+    const doExport = async () => {
       setAttBusy(true);
       try {
-        await api.exportItemAttachment(item.id, att.id, dest);
+        await api.exportItemAttachment(targetItemId, att.id, chosenDest);
         onToast(`Exported "${att.filename}"`);
       } catch (err) {
-        onToast(String(err), "error");
+        const msg = String(err);
+        if (msg.toLowerCase().includes("re-verification") && currentItemIdRef.current === targetItemId) {
+          onRequestReprompt(targetItemId, item.title, `export "${att.filename}"`, async () => {
+            startGrantCountdown(15);
+            await doExport();
+          });
+        } else {
+          onToast(msg, "error");
+        }
       } finally {
         setAttBusy(false);
       }
-    });
+    };
+
+    ensureRepromptThen(`export "${att.filename}"`, doExport);
   };
 
   const handleDeleteAttachment = (att: AttachmentMeta) => {
-    ensureRepromptThen(`delete attachment "${att.filename}"`, async () => {
+    if (!item.id || attBusy) return;
+    const targetItemId = item.id;
+    const doDelete = async () => {
       setAttBusy(true);
       try {
-        const updated = await api.deleteItemAttachment(item.id, att.id);
-        setUnlockedItem(item.reprompt ? updated : null);
-        setDraft(structuredClone(updated));
+        const updated = await api.deleteItemAttachment(targetItemId, att.id);
+        if (currentItemIdRef.current === targetItemId) {
+          setUnlockedItem((prev) =>
+            item.reprompt ? (prev ? { ...prev, attachments: updated.attachments } : updated) : null,
+          );
+          setDraft((prev) =>
+            editingRef.current && prev
+              ? { ...prev, attachments: updated.attachments }
+              : structuredClone(updated),
+          );
+        }
         await onRefreshAll();
         onToast(`Removed attachment "${att.filename}" and wiped .ivatt blob`);
       } catch (err) {
-        onToast(String(err), "error");
+        const msg = String(err);
+        if (msg.toLowerCase().includes("re-verification") && currentItemIdRef.current === targetItemId) {
+          onRequestReprompt(
+            targetItemId,
+            item.title,
+            `delete attachment "${att.filename}"`,
+            async () => {
+              startGrantCountdown(15);
+              await doDelete();
+            },
+          );
+        } else {
+          onToast(msg, "error");
+        }
       } finally {
         setAttBusy(false);
       }
-    });
+    };
+    ensureRepromptThen(`delete attachment "${att.filename}"`, doDelete);
   };
 
   const handleScanTotpQr = async (source: "screen" | "clipboard" | "file") => {
-    if (draft.data.type !== "login") return;
+    if (draft.data.type !== "login" || qrScanBusy) return;
+    const targetItemId = item.id;
     setQrScanBusy(true);
     try {
       let accounts;
@@ -396,6 +590,7 @@ export function ItemInspector({
         if (!picked) return;
         accounts = await api.scanTotpQrFile(picked);
       }
+      if (currentItemIdRef.current !== targetItemId) return;
       if (!accounts || accounts.length === 0) {
         onToast("No valid 2FA TOTP account found in QR code", "error");
         return;
@@ -413,7 +608,13 @@ export function ItemInspector({
           },
         };
       });
-      const codeFmt = `${first.preview_code.slice(0, 3)} ${first.preview_code.slice(3)}`;
+      const rawCode = first.preview_code;
+      const codeFmt =
+        rawCode.length === 8
+          ? `${rawCode.slice(0, 4)} ${rawCode.slice(4)}`
+          : rawCode.length === 6
+            ? `${rawCode.slice(0, 3)} ${rawCode.slice(3)}`
+            : rawCode;
       onToast(
         `Scanned 2FA QR for ${first.issuer} — live code: ${codeFmt}${
           accounts.length > 1 ? ` (+${accounts.length - 1} more in QR; use Authenticator tab to bulk import all)` : ""
@@ -428,19 +629,28 @@ export function ItemInspector({
 
   const handleQuickGenerate = async () => {
     if (draft.data.type !== "login") return;
-    const gen = await api.generateRandomPassword({
-      length: 24,
-      uppercase: true,
-      lowercase: true,
-      digits: true,
-      symbols: true,
-      exclude_ambiguous: true,
-    });
-    setDraft({
-      ...draft,
-      data: { ...draft.data, password: gen.value },
-    });
-    setRevealed((p) => ({ ...p, password: true }));
+    const targetItemId = item.id;
+    try {
+      const gen = await api.generateRandomPassword({
+        length: 24,
+        uppercase: true,
+        lowercase: true,
+        digits: true,
+        symbols: true,
+        exclude_ambiguous: true,
+      });
+      if (currentItemIdRef.current !== targetItemId) return;
+      setDraft((prev) => {
+        if (!prev || prev.data.type !== "login") return prev;
+        return {
+          ...prev,
+          data: { ...prev.data, password: gen.value },
+        };
+      });
+      setRevealed((p) => ({ ...p, password: true }));
+    } catch (err) {
+      onToast(String(err), "error");
+    }
   };
 
   const renderTypeBadge = () => {
@@ -546,9 +756,29 @@ export function ItemInspector({
                   if (!item.id && onCancelNew) {
                     onCancelNew();
                   } else {
-                    setDraft(structuredClone(unlockedItem ?? item));
-                    setTagsText((unlockedItem ?? item).tags.join(", "));
                     setEditing(false);
+                    setRevealed({});
+                    setShowHistory(false);
+                    const grantStillValid =
+                      !item.reprompt || grantExpiresAtRef.current > Date.now();
+                    if (!grantStillValid) {
+                      setUnlockedItem(null);
+                      setGrantExpiresAt(0);
+                      setGrantRemainingSecs(0);
+                      setPreviewAtt(null);
+                      setDraft(structuredClone(item));
+                      setTagsText(item.tags.join(", "));
+                      if (item.data.type === "login") {
+                        setPatternsText((item.data.auto_type_window_patterns ?? []).join(", "));
+                      }
+                    } else {
+                      const base = unlockedItem ?? item;
+                      setDraft(structuredClone(base));
+                      setTagsText(base.tags.join(", "));
+                      if (base.data.type === "login") {
+                        setPatternsText((base.data.auto_type_window_patterns ?? []).join(", "));
+                      }
+                    }
                   }
                 }}
                 className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 cursor-pointer"
@@ -595,14 +825,18 @@ export function ItemInspector({
               <button
                 type="button"
                 onClick={() =>
-                  ensureRepromptThen("edit this item", (fresh) => {
-                    setDraft(structuredClone(fresh));
-                    setTagsText(fresh.tags.join(", "));
-                    if (fresh.data.type === "login") {
-                      setPatternsText((fresh.data.auto_type_window_patterns ?? []).join(", "));
-                    }
-                    setEditing(true);
-                  })
+                  ensureRepromptThen(
+                    "edit this item",
+                    (fresh) => {
+                      setDraft(structuredClone(fresh));
+                      setTagsText(fresh.tags.join(", "));
+                      if (fresh.data.type === "login") {
+                        setPatternsText((fresh.data.auto_type_window_patterns ?? []).join(", "));
+                      }
+                      setEditing(true);
+                    },
+                    { forceFreshFetch: true },
+                  )
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
               >
@@ -1075,7 +1309,7 @@ export function ItemInspector({
               ) : draft.data.custom_fields.length > 0 ? (
                 <div className="space-y-2">
                   {draft.data.custom_fields.map((cf, idx) => {
-                    const rk = `cf-${idx}`;
+                    const rk = `cf-${cf.name}-${idx}`;
                     return (
                       <div
                         key={idx}
@@ -1283,7 +1517,7 @@ export function ItemInspector({
                 {showHistory && (
                   <div className="mt-3 space-y-2 border-t border-zinc-800 pt-2.5">
                     {draft.data.password_history.map((h, i) => {
-                      const hk = `hist-${i}`;
+                      const hk = `hist-${h.changed_at}-${i}`;
                       return (
                         <div
                           key={i}
@@ -2019,8 +2253,20 @@ export function ItemInspector({
           itemId={item.id}
           attachment={previewAtt}
           sessionToken={sessionToken}
-          onExport={handleExportAttachment}
+          disableEscape={disableEscapeClose}
+          onExport={(att) => void handleExportAttachment(att)}
           onCopy={onCopy}
+          onRequestReprompt={
+            item.reprompt
+              ? () => {
+                  const att = previewAtt;
+                  setPreviewAtt(null);
+                  ensureRepromptThen(`preview "${att.filename}"`, () => {
+                    setPreviewAtt(att);
+                  });
+                }
+              : undefined
+          }
           onClose={() => setPreviewAtt(null)}
         />
       )}
@@ -2166,7 +2412,7 @@ function CustomFieldsSection({
       ) : fields.length > 0 ? (
         <div className="space-y-2">
           {fields.map((cf, idx) => {
-            const rk = `${keyPrefix}-${idx}`;
+            const rk = `${keyPrefix}-${cf.name}-${idx}`;
             return (
               <div
                 key={idx}

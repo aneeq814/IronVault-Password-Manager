@@ -195,58 +195,75 @@ impl VaultItem {
         let mut copy = self.clone();
         match &mut copy.data {
             ItemData::Login(l) => {
-                l.password.clear();
-                l.totp_secret = l.totp_secret.as_ref().map(|_| "PROTECTED".to_string());
-                l.notes.clear();
+                l.password.zeroize();
+                if let Some(ref mut s) = l.totp_secret {
+                    s.zeroize();
+                    *s = "PROTECTED".to_string();
+                }
+                l.notes.zeroize();
+                for h in &mut l.password_history {
+                    h.zeroize();
+                }
                 l.password_history.clear();
+                if let Some(ref mut seq) = l.auto_type_sequence {
+                    seq.zeroize();
+                }
+                l.auto_type_sequence = None;
+                for r in &mut l.auto_type_rules {
+                    r.zeroize();
+                }
+                l.auto_type_rules.clear();
                 for f in &mut l.custom_fields {
                     if f.field_type == CustomFieldType::Hidden {
-                        f.value.clear();
+                        f.value.zeroize();
                     }
                 }
             }
             ItemData::Card(c) => {
-                let last4 = c
-                    .number
-                    .chars()
-                    .filter(|ch| ch.is_ascii_digit())
-                    .collect::<String>();
-                c.number = if last4.len() >= 4 {
+                let last4 = zeroize::Zeroizing::new(
+                    c.number
+                        .chars()
+                        .filter(|ch| ch.is_ascii_digit())
+                        .collect::<String>(),
+                );
+                let masked = if last4.len() >= 4 {
                     format!("••••{}", &last4[last4.len() - 4..])
                 } else {
                     String::new()
                 };
-                c.cvv.clear();
-                c.pin.clear();
-                c.notes.clear();
+                c.number.zeroize();
+                c.number = masked;
+                c.cvv.zeroize();
+                c.pin.zeroize();
+                c.notes.zeroize();
                 for f in &mut c.custom_fields {
                     if f.field_type == CustomFieldType::Hidden {
-                        f.value.clear();
+                        f.value.zeroize();
                     }
                 }
             }
             ItemData::SecureNote(n) => {
-                n.content.clear();
+                n.content.zeroize();
             }
             ItemData::RecoveryKey(k) => {
-                k.secret_value.clear();
-                k.passphrase.clear();
-                k.notes.clear();
+                k.secret_value.zeroize();
+                k.passphrase.zeroize();
+                k.notes.zeroize();
                 for f in &mut k.custom_fields {
                     if f.field_type == CustomFieldType::Hidden {
-                        f.value.clear();
+                        f.value.zeroize();
                     }
                 }
             }
             ItemData::Identity(id) => {
-                id.national_id.clear();
-                id.passport_number.clear();
-                id.drivers_license.clear();
-                id.tax_id.clear();
-                id.notes.clear();
+                id.national_id.zeroize();
+                id.passport_number.zeroize();
+                id.drivers_license.zeroize();
+                id.tax_id.zeroize();
+                id.notes.zeroize();
                 for f in &mut id.custom_fields {
                     if f.field_type == CustomFieldType::Hidden {
-                        f.value.clear();
+                        f.value.zeroize();
                     }
                 }
             }
@@ -500,10 +517,21 @@ impl Zeroize for VaultPayload {
             m.zeroize();
         }
         self.media_items.clear();
+        for f in &mut self.folders {
+            f.name.zeroize();
+        }
+        self.folders.clear();
         for entry in &mut self.access_log {
             entry.zeroize();
         }
         self.access_log.clear();
+        for client in &mut self.browser_clients {
+            client.zeroize();
+        }
+        self.browser_clients.clear();
+        for rc in &mut self.recovery_codes {
+            rc.zeroize();
+        }
         self.recovery_codes.clear();
     }
 }
@@ -549,15 +577,17 @@ pub fn load_configured_vault_path() -> PathBuf {
 
 pub fn save_configured_vault_path(path: &Path) -> Result<(), VaultError> {
     let cfg_path = pointer_config_path();
-    if let Some(parent) = cfg_path.parent() {
+    if let Some(parent) = cfg_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     let cfg = AppPointerConfig {
         vault_path: path.to_string_lossy().to_string(),
     };
     let bytes = serde_json::to_vec_pretty(&cfg).map_err(|_| VaultError::InvalidJson)?;
-    let tmp = cfg_path.with_extension("json.tmp");
-    {
+    let mut tmp_os = cfg_path.as_os_str().to_os_string();
+    tmp_os.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let tmp = PathBuf::from(tmp_os);
+    let res = (|| -> Result<(), VaultError> {
         let mut f = OpenOptions::new()
             .write(true)
             .create(true)
@@ -565,14 +595,20 @@ pub fn save_configured_vault_path(path: &Path) -> Result<(), VaultError> {
             .open(&tmp)?;
         f.write_all(&bytes)?;
         f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &cfg_path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, &cfg_path)?;
-    Ok(())
+    res
 }
 
 pub fn backups_dir_for(vault_path: &Path) -> PathBuf {
     vault_path
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.join("backups"))
         .unwrap_or_else(|| default_app_data_dir().join("backups"))
 }
@@ -585,64 +621,92 @@ pub fn read_envelope(vault_path: &Path) -> Result<VaultEnvelope, VaultError> {
     serde_json::from_slice::<VaultEnvelope>(&raw).map_err(|_| VaultError::InvalidJson)
 }
 
-/// Atomically saves an encrypted `VaultEnvelope`:
-/// 1. Writes to `<vault_path>.tmp` and calls `file.sync_all()`.
-/// 2. Copies existing `<vault_path>` into `<parent>/backups/` with timestamp, keeping last 5 backups.
-/// 3. Atomically replaces `<vault_path>` with `<vault_path>.tmp`.
+/// Atomically saves an encrypted `VaultEnvelope` with rotating backups (keeping last 5 per vault stem).
 pub fn atomic_save_envelope(vault_path: &Path, envelope: &VaultEnvelope) -> Result<(), VaultError> {
-    if let Some(parent) = vault_path.parent() {
+    atomic_save_envelope_opts(vault_path, envelope, true)
+}
+
+/// Atomically saves an encrypted `VaultEnvelope`:
+/// 1. Writes to a unique sibling temp file and calls `file.sync_all()`.
+/// 2. Optionally copies existing `<vault_path>` into `<parent>/backups/` with timestamp, keeping last 5 per vault stem.
+/// 3. Atomically replaces `<vault_path>` with the temp file, cleaning up the temp file on any failure.
+pub fn atomic_save_envelope_opts(
+    vault_path: &Path,
+    envelope: &VaultEnvelope,
+    create_backup: bool,
+) -> Result<(), VaultError> {
+    if let Some(parent) = vault_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
 
     let serialized = serde_json::to_vec_pretty(envelope).map_err(|_| VaultError::InvalidJson)?;
-    let tmp_path = PathBuf::from(format!("{}.tmp", vault_path.display()));
+    let mut tmp_os = vault_path.as_os_str().to_os_string();
+    tmp_os.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let tmp_path = PathBuf::from(tmp_os);
 
-    {
-        let mut tmp_file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp_path)?;
-        tmp_file.write_all(&serialized)?;
-        tmp_file.sync_all()?;
+    let res = (|| -> Result<(), VaultError> {
+        {
+            let mut tmp_file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp_path)?;
+            tmp_file.write_all(&serialized)?;
+            tmp_file.sync_all()?;
+        }
+
+        if create_backup && vault_path.exists() {
+            let bdir = backups_dir_for(vault_path);
+            fs::create_dir_all(&bdir)?;
+            let stem = vault_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("personal");
+            let ts = Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
+            let backup_file = bdir.join(format!("{}.{}.vault.bak", stem, ts));
+            fs::copy(vault_path, &backup_file)?;
+            prune_old_backups(&bdir, stem, MAX_BACKUPS)?;
+        }
+
+        fs::rename(&tmp_path, vault_path)?;
+        Ok(())
+    })();
+
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
     }
-
-    if vault_path.exists() {
-        let bdir = backups_dir_for(vault_path);
-        fs::create_dir_all(&bdir)?;
-        let stem = vault_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("personal");
-        let ts = Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
-        let backup_file = bdir.join(format!("{}.{}.vault.bak", stem, ts));
-        fs::copy(vault_path, &backup_file)?;
-        prune_old_backups(&bdir, MAX_BACKUPS)?;
-    }
-
-    fs::rename(&tmp_path, vault_path)?;
-    Ok(())
+    res
 }
 
-fn prune_old_backups(backups_dir: &Path, max_keep: usize) -> Result<(), VaultError> {
-    let mut entries: Vec<PathBuf> = fs::read_dir(backups_dir)?
+fn prune_old_backups(
+    backups_dir: &Path,
+    vault_stem: &str,
+    max_keep: usize,
+) -> Result<(), VaultError> {
+    let prefix_lower = format!("{}.", vault_stem.to_ascii_lowercase());
+    let mut entries: Vec<(String, PathBuf)> = fs::read_dir(backups_dir)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.ends_with(".vault.bak"))
-                    .unwrap_or(false)
+        .filter_map(|p| {
+            if !p.is_file() {
+                return None;
+            }
+            let name = p.file_name()?.to_str()?.to_string();
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with(&prefix_lower) && lower.ends_with(".vault.bak") {
+                Some((lower, p))
+            } else {
+                None
+            }
         })
         .collect();
 
-    // Filenames contain ISO-like UTC timestamps, so lexicographical order == chronological order.
-    entries.sort();
+    // Filenames for a single vault stem share the exact same prefix and end with ISO UTC timestamps.
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     if entries.len() > max_keep {
         let remove_count = entries.len() - max_keep;
-        for old in entries.into_iter().take(remove_count) {
+        for (_, old) in entries.into_iter().take(remove_count) {
             let _ = fs::remove_file(old);
         }
     }

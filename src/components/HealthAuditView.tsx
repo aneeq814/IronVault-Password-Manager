@@ -5,8 +5,11 @@ import {
   CheckCircle2,
   Clock,
   CopyCheck,
+  CreditCard,
   Database,
+  Globe,
   History,
+  Layers,
   Loader2,
   RefreshCw,
   ShieldAlert,
@@ -25,19 +28,40 @@ import type {
 
 interface HealthAuditViewProps {
   onSelectItem: (itemId: string) => void;
+  onRequestReprompt: (
+    itemId: string,
+    title: string,
+    actionLabel: string,
+    onCleared: () => Promise<void> | void,
+  ) => void;
+  onRefreshAll: () => Promise<void>;
   onToast: (msg: string, tone?: "info" | "error") => void;
 }
 
-export function HealthAuditView({ onSelectItem, onToast }: HealthAuditViewProps) {
+export function HealthAuditView({
+  onSelectItem,
+  onRequestReprompt,
+  onRefreshAll,
+  onToast,
+}: HealthAuditViewProps) {
   const [report, setReport] = useState<VaultHealthReport | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [accessLog, setAccessLog] = useState<AccessLogEntry[]>([]);
   const [hibpReport, setHibpReport] = useState<OfflineHibpReport | null>(null);
   const [hibpBusy, setHibpBusy] = useState(false);
-  const [tab, setTab] = useState<"weak" | "reused" | "old" | "no2fa">("weak");
+  const [tab, setTab] = useState<
+    "weak" | "reused" | "old" | "no2fa" | "http" | "cards" | "duplicates"
+  >("weak");
   const [loading, setLoading] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [selectedKeepByGroup, setSelectedKeepByGroup] = useState<Record<string, string>>({});
 
-  const load = async () => {
+  const load = async (clearHibp = false) => {
     setLoading(true);
+    setLoadError(null);
+    if (clearHibp) {
+      setHibpReport(null);
+    }
     try {
       const [rep, logs] = await Promise.all([
         api.runHealthAudit(),
@@ -45,6 +69,10 @@ export function HealthAuditView({ onSelectItem, onToast }: HealthAuditViewProps)
       ]);
       setReport(rep);
       setAccessLog(logs);
+    } catch (e) {
+      const msg = String(e);
+      setLoadError(msg);
+      onToast(msg, "error");
     } finally {
       setLoading(false);
     }
@@ -55,6 +83,8 @@ export function HealthAuditView({ onSelectItem, onToast }: HealthAuditViewProps)
   }, []);
 
   const handleRunOfflineHibp = async () => {
+    if (hibpBusy) return;
+    setHibpBusy(true);
     try {
       const picked = await api.pickOpenFile(
         "Select Offline HIBP SHA-1 Password Hash File (SHA1:COUNT)",
@@ -62,7 +92,6 @@ export function HealthAuditView({ onSelectItem, onToast }: HealthAuditViewProps)
         ["txt", "csv"],
       );
       if (!picked) return;
-      setHibpBusy(true);
       const res = await api.checkOfflineHibp(picked);
       setHibpReport(res);
       if (res.breached_items.length === 0) {
@@ -90,15 +119,97 @@ export function HealthAuditView({ onSelectItem, onToast }: HealthAuditViewProps)
     }
   };
 
+  const handleUpgradeHttps = async (itemId: string, title: string) => {
+    if (actionBusyId !== null) return;
+    const execute = async () => {
+      setActionBusyId(itemId);
+      try {
+        const updated = await api.upgradeLoginUrlsToHttps(itemId);
+        await Promise.all([onRefreshAll(), load()]);
+        onToast(`Upgraded external http:// URL(s) on "${updated.title || title}" to https://`);
+      } catch (e) {
+        const msg = String(e);
+        if (msg.toLowerCase().includes("re-verification")) {
+          onRequestReprompt(itemId, title, "upgrade login URLs to HTTPS", execute);
+        } else {
+          onToast(msg, "error");
+        }
+      } finally {
+        setActionBusyId(null);
+      }
+    };
+    await execute();
+  };
+
+  const handleMergeDuplicates = async (
+    keepId: string,
+    keepTitle: string,
+    duplicateIds: string[],
+    host: string,
+    username: string,
+    groupItems: AuditItemRef[],
+  ) => {
+    if (actionBusyId !== null) return;
+    const busyKey = `${host}|${username}`;
+    const execute = async () => {
+      setActionBusyId(busyKey);
+      try {
+        const merged = await api.mergeDuplicateLogins(keepId, duplicateIds);
+        setHibpReport(null);
+        await Promise.all([onRefreshAll(), load()]);
+        onToast(
+          `Merged ${duplicateIds.length} duplicate(s) into "${merged.title}" — old copies safely moved to Trash`,
+        );
+      } catch (e) {
+        const msg = String(e);
+        if (msg.toLowerCase().includes("re-verification")) {
+          // Identify which item in the group requires reprompt (fallback to keepId)
+          const matchTitle = groupItems.find((it) => msg.includes(it.title));
+          const targetId = matchTitle?.id ?? keepId;
+          const targetTitle = matchTitle?.title ?? keepTitle;
+          onRequestReprompt(
+            targetId,
+            targetTitle,
+            `merge duplicate logins for ${host}`,
+            execute,
+          );
+        } else {
+          onToast(msg, "error");
+        }
+      } finally {
+        setActionBusyId(null);
+      }
+    };
+    await execute();
+  };
+
   if (!report) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-zinc-400">
-        Running 100% offline Vault Health Audit…
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-zinc-400">
+        {loadError ? (
+          <>
+            <ShieldAlert className="h-8 w-8 text-red-400" />
+            <p className="text-red-300 max-w-md text-center">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="rounded-lg bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 cursor-pointer"
+            >
+              Retry Audit
+            </button>
+          </>
+        ) : (
+          <span>Running 100% offline Vault Health Audit…</span>
+        )}
       </div>
     );
   }
 
   const reusedCount = report.reused_groups.reduce((a, g) => a + g.count, 0);
+  const unsecuredWebsites = report.unsecured_websites ?? [];
+  const expiringCards = report.expiring_cards ?? [];
+  const duplicateGroups = report.duplicate_groups ?? [];
+  const duplicateCount = duplicateGroups.reduce((a, g) => a + g.count, 0);
   const scoreColor =
     report.health_score >= 85
       ? "text-emerald-400"
@@ -122,7 +233,7 @@ export function HealthAuditView({ onSelectItem, onToast }: HealthAuditViewProps)
           <button
             type="button"
             disabled={loading}
-            onClick={() => void load()}
+            onClick={() => void load(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -177,6 +288,34 @@ export function HealthAuditView({ onSelectItem, onToast }: HealthAuditViewProps)
           />
         </div>
 
+        {/* Expanded Offline Audit KPI Cards (HTTP, Expiring Cards, Duplicate Finder) */}
+        <div className="grid grid-cols-3 gap-3">
+          <MetricCard
+            active={tab === "http"}
+            onClick={() => setTab("http")}
+            icon={<Globe className="h-4 w-4 text-rose-400" />}
+            label="Unsecured Websites (http://)"
+            count={unsecuredWebsites.length}
+            tone="red"
+          />
+          <MetricCard
+            active={tab === "cards"}
+            onClick={() => setTab("cards")}
+            icon={<CreditCard className="h-4 w-4 text-amber-400" />}
+            label="Expiring / Expired Cards"
+            count={expiringCards.length}
+            tone="amber"
+          />
+          <MetricCard
+            active={tab === "duplicates"}
+            onClick={() => setTab("duplicates")}
+            icon={<Layers className="h-4 w-4 text-indigo-400" />}
+            label="In-Vault Duplicate Accounts"
+            count={duplicateCount}
+            tone="indigo"
+          />
+        </div>
+
         {/* Findings List */}
         <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
           {tab === "weak" && (
@@ -202,6 +341,217 @@ export function HealthAuditView({ onSelectItem, onToast }: HealthAuditViewProps)
               onSelectItem={onSelectItem}
             />
           )}
+
+          {tab === "http" &&
+            (unsecuredWebsites.length === 0 ? (
+              <EmptyAuditState text="All external login URLs use encrypted HTTPS! (Localhost dev URLs are safely ignored.)" />
+            ) : (
+              <div className="space-y-2.5">
+                {unsecuredWebsites.map((it) => {
+                  const isBusy = actionBusyId === it.id;
+                  return (
+                    <div
+                      key={it.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/25 bg-rose-500/5 px-4 py-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-zinc-100">{it.title}</div>
+                        <div className="font-mono text-xs text-zinc-400">
+                          {it.username || "—"}
+                        </div>
+                        <div className="mt-1 font-mono text-[11px] text-rose-300 break-all">
+                          {it.detail}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={actionBusyId !== null}
+                          onClick={() => void handleUpgradeHttps(it.id, it.title)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                          )}
+                          Upgrade to HTTPS
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSelectItem(it.id)}
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-cyan-400 hover:border-cyan-500/40 cursor-pointer"
+                        >
+                          Open →
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+
+          {tab === "cards" &&
+            (expiringCards.length === 0 ? (
+              <EmptyAuditState text="No expired or soon-expiring payment cards (within 60 days)." />
+            ) : (
+              <div className="space-y-2">
+                {expiringCards.map((it) => {
+                  const isExpired = it.detail.toLowerCase().startsWith("expired");
+                  return (
+                    <button
+                      key={it.id}
+                      type="button"
+                      onClick={() => onSelectItem(it.id)}
+                      className={`flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left transition-colors cursor-pointer ${
+                        isExpired
+                          ? "border-red-500/35 bg-red-500/10 hover:border-red-400/60"
+                          : "border-amber-500/30 bg-amber-500/5 hover:border-amber-400/60"
+                      }`}
+                    >
+                      <div>
+                        <div className="text-sm font-medium text-zinc-100">{it.title}</div>
+                        <div className="font-mono text-xs text-zinc-400">
+                          {it.username || "Payment Card"}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-medium ${
+                            isExpired
+                              ? "border-red-500/40 bg-red-950/60 text-red-300"
+                              : "border-amber-500/40 bg-amber-950/50 text-amber-300"
+                          }`}
+                        >
+                          {it.detail}
+                        </span>
+                        <span className="text-xs text-cyan-400">Open →</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+
+          {tab === "duplicates" &&
+            (duplicateGroups.length === 0 ? (
+              <EmptyAuditState text="No duplicate login accounts (same host + username) found in your vault!" />
+            ) : (
+              <div className="space-y-4">
+                {duplicateGroups.map((grp, idx) => {
+                  const busyKey = `${grp.host}|${grp.username}`;
+                  const isBusy = actionBusyId === busyKey;
+                  const chosenKeepId =
+                    selectedKeepByGroup[busyKey] &&
+                    grp.items.some((i) => i.id === selectedKeepByGroup[busyKey])
+                      ? selectedKeepByGroup[busyKey]
+                      : grp.items[0]?.id;
+                  const keep = grp.items.find((i) => i.id === chosenKeepId) ?? grp.items[0];
+                  const dupIds = grp.items.filter((i) => i.id !== keep?.id).map((i) => i.id);
+                  return (
+                    <div
+                      key={`${grp.host}-${grp.username}-${idx}`}
+                      className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300">
+                            <Layers className="h-3.5 w-3.5" />
+                            <span>{grp.host}</span>
+                            <span className="text-zinc-500">•</span>
+                            <span className="font-mono text-zinc-200">
+                              {grp.username || "(no username)"}
+                            </span>
+                            <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] text-indigo-200">
+                              {grp.count} entries
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-zinc-400">
+                            Select which entry to keep as Primary — missing URLs, 2FA TOTP, notes, custom fields, attachments, tags, and password history are merged in, and duplicates safely move to Trash.
+                          </p>
+                        </div>
+                        {keep && dupIds.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={actionBusyId !== null}
+                            onClick={() =>
+                              void handleMergeDuplicates(
+                                keep.id,
+                                keep.title,
+                                dupIds,
+                                grp.host,
+                                grp.username,
+                                grp.items,
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50 cursor-pointer shrink-0"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Layers className="h-3.5 w-3.5" />
+                            )}
+                            Keep Selected &amp; Merge Duplicates
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {grp.items.map((it) => {
+                          const isPrimary = it.id === keep?.id;
+                          return (
+                            <div
+                              key={it.id}
+                              className="flex w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/75 px-3 py-2 text-left hover:border-cyan-500/40"
+                            >
+                              <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
+                                <input
+                                  type="radio"
+                                  name={`dup-keep-${busyKey}`}
+                                  checked={isPrimary}
+                                  disabled={actionBusyId !== null}
+                                  onChange={() =>
+                                    setSelectedKeepByGroup((prev) => ({
+                                      ...prev,
+                                      [busyKey]: it.id,
+                                    }))
+                                  }
+                                  className="accent-emerald-500 cursor-pointer shrink-0"
+                                />
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    isPrimary
+                                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                                      : "bg-zinc-800 text-zinc-400 border border-zinc-700"
+                                  }`}
+                                >
+                                  {isPrimary ? "Primary (Keep)" : "Duplicate → Trash"}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-zinc-100 truncate">
+                                    {it.title}
+                                  </div>
+                                  <div className="font-mono text-[11px] text-zinc-400 truncate">
+                                    {it.detail}
+                                  </div>
+                                </div>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => onSelectItem(it.id)}
+                                className="text-[11px] text-cyan-400 hover:underline shrink-0 ml-2 cursor-pointer"
+                              >
+                                Inspect →
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
 
           {tab === "reused" &&
             (report.reused_groups.length === 0 ? (
@@ -381,7 +731,7 @@ function MetricCard({
   icon: React.ReactNode;
   label: string;
   count: number;
-  tone: "red" | "amber" | "orange" | "cyan";
+  tone: "red" | "amber" | "orange" | "cyan" | "indigo";
 }) {
   const ring = active ? "border-cyan-500 bg-zinc-900" : "border-zinc-800 bg-zinc-900/50 hover:border-zinc-700";
   const countColor =
@@ -393,7 +743,9 @@ function MetricCard({
           ? "text-amber-400"
           : tone === "orange"
             ? "text-orange-400"
-            : "text-cyan-400";
+            : tone === "indigo"
+              ? "text-indigo-400"
+              : "text-cyan-400";
   return (
     <button
       type="button"

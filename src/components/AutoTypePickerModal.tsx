@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Keyboard,
   KeyRound,
@@ -13,6 +13,7 @@ import type { AutoTypeCandidateDto, CapturedWindow } from "../types";
 
 interface AutoTypePickerModalProps {
   initialTarget: CapturedWindow | null;
+  suspended?: boolean;
   onRequestReprompt: (
     itemId: string,
     title: string,
@@ -25,6 +26,7 @@ interface AutoTypePickerModalProps {
 
 export function AutoTypePickerModal({
   initialTarget,
+  suspended = false,
   onRequestReprompt,
   onClose,
   onToast,
@@ -35,14 +37,34 @@ export function AutoTypePickerModal({
   const [activeIdx, setActiveIdx] = useState(0);
   const [busy, setBusy] = useState(false);
 
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setTarget(initialTarget);
+    setQuery("");
+    setActiveIdx(0);
     void api
       .getAutotypeCandidates(initialTarget?.title ?? null)
       .then(([resolvedTarget, list]) => {
+        if (cancelled) return;
         setTarget(resolvedTarget ?? initialTarget);
         setCandidates(list);
       })
-      .catch((e) => onToast(String(e), "error"));
+      .catch((e) => {
+        if (!cancelled) onToast(String(e), "error");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [initialTarget, onToast]);
 
   const filtered = useMemo(() => {
@@ -57,46 +79,70 @@ export function AutoTypePickerModal({
   }, [candidates, query]);
 
   useEffect(() => {
+    setActiveIdx((prev) =>
+      filtered.length === 0 ? 0 : Math.min(prev, filtered.length - 1),
+    );
+  }, [filtered.length]);
+
+  useEffect(() => {
     setActiveIdx(0);
   }, [query]);
 
-  const triggerType = async (cand: AutoTypeCandidateDto) => {
-    if (busy) return;
-    const run = async () => {
-      setBusy(true);
-      try {
-        await api.executeAutoType(cand.id, target?.hwnd ?? null, cand.sequence);
-        onClose();
-        onToast(`Auto-Typed "${cand.title}"${cand.obfuscate ? " (2-channel obfuscated)" : ""}`);
-      } catch (e) {
-        onToast(String(e), "error");
-      } finally {
-        setBusy(false);
-      }
-    };
+  const triggerType = useCallback(
+    async (cand: AutoTypeCandidateDto) => {
+      if (busyRef.current) return;
+      const run = async () => {
+        if (busyRef.current) return;
+        busyRef.current = true;
+        if (mountedRef.current) setBusy(true);
+        try {
+          // Pass null sequenceOverride so Rust resolves the authoritative (unredacted) sequence
+          // for the live target window even when the candidate required Master Password re-prompt.
+          await api.executeAutoType(cand.id, target?.hwnd ?? null, null);
+          onClose();
+          onToast(
+            `Auto-Typed "${cand.title}"${cand.obfuscate ? " (2-channel obfuscated)" : ""}`,
+          );
+        } catch (e) {
+          onToast(String(e), "error");
+        } finally {
+          busyRef.current = false;
+          if (mountedRef.current) setBusy(false);
+        }
+      };
 
-    if (cand.reprompt) {
-      onRequestReprompt(
-        cand.id,
-        cand.title,
-        `Auto-Type into "${target?.title || "target window"}"`,
-        run,
-      );
-    } else {
-      await run();
-    }
-  };
+      if (cand.reprompt) {
+        onRequestReprompt(
+          cand.id,
+          cand.title,
+          `Auto-Type into "${target?.title || "target window"}"`,
+          run,
+        );
+      } else {
+        await run();
+      }
+    },
+    [target?.hwnd, target?.title, onClose, onToast, onRequestReprompt],
+  );
+
+  const handleCancel = useCallback(() => {
+    if (busyRef.current || suspended) return;
+    void api.clearPendingAutotype().catch(() => {});
+    onClose();
+  }, [onClose, suspended]);
 
   useEffect(() => {
+    if (suspended) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        void api.clearPendingAutotype();
-        onClose();
+        handleCancel();
       } else if (e.key === "ArrowDown") {
+        if (filtered.length === 0) return;
         e.preventDefault();
         setActiveIdx((i) => Math.min(filtered.length - 1, i + 1));
       } else if (e.key === "ArrowUp") {
+        if (filtered.length === 0) return;
         e.preventDefault();
         setActiveIdx((i) => Math.max(0, i - 1));
       } else if (e.key === "Enter" && filtered[activeIdx]) {
@@ -106,12 +152,7 @@ export function AutoTypePickerModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [filtered, activeIdx, onClose]);
-
-  const handleCancel = () => {
-    void api.clearPendingAutotype();
-    onClose();
-  };
+  }, [filtered, activeIdx, handleCancel, triggerType, suspended]);
 
   return (
     <div
@@ -139,8 +180,9 @@ export function AutoTypePickerModal({
           </div>
           <button
             type="button"
+            disabled={busy || suspended}
             onClick={handleCancel}
-            className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+            className="text-zinc-500 hover:text-zinc-200 disabled:opacity-40 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -154,8 +196,9 @@ export function AutoTypePickerModal({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter logins… (↑/↓ to select, Enter to Auto-Type)"
-              autoFocus
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-500 focus:outline-none"
+              autoFocus={!suspended}
+              disabled={busy || suspended}
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
             />
           </div>
         </div>
@@ -173,7 +216,7 @@ export function AutoTypePickerModal({
                 <button
                   key={cand.id}
                   type="button"
-                  disabled={busy}
+                  disabled={busy || suspended}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => void triggerType(cand)}
                   className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors cursor-pointer ${
@@ -230,7 +273,7 @@ export function AutoTypePickerModal({
         </div>
 
         <div className="flex items-center justify-between border-t border-zinc-800 bg-zinc-950/90 px-4 py-2 text-[11px] text-zinc-500">
-          <span>IronVault minimizes and restores focus before typing</span>
+          <span>IronVault restores focus to the target window before typing</span>
           <span className="font-mono">Esc to cancel</span>
         </div>
       </div>

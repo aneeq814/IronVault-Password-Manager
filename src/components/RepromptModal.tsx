@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Eye, EyeOff, Lock, ShieldAlert, X } from "lucide-react";
 import { api } from "../api";
 
@@ -22,28 +22,64 @@ export function RepromptModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!busyRef.current) {
+          onCancel();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onCancel]);
+
+  const safeCancel = () => {
+    if (busyRef.current) return;
+    onCancel();
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!password) return;
+    if (!password || busyRef.current) return;
     setError(null);
     const pw = password;
     // Immediately scrub password from React state before invoking Rust
     setPassword("");
+    busyRef.current = true;
     setBusy(true);
     try {
       const secs = await api.verifyItemReprompt(itemId, pw);
+      if (!mountedRef.current) return;
       await onSuccess(secs);
     } catch (err) {
-      setError(String(err));
+      if (mountedRef.current) {
+        setError(String(err));
+      }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
-      onClick={onCancel}
+      onClick={safeCancel}
     >
       <div
         className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-zinc-950 p-6 shadow-2xl"
@@ -65,8 +101,9 @@ export function RepromptModal({
           </div>
           <button
             type="button"
-            onClick={onCancel}
-            className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+            disabled={busy}
+            onClick={safeCancel}
+            className="text-zinc-500 hover:text-zinc-200 disabled:opacity-40 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -86,12 +123,13 @@ export function RepromptModal({
               placeholder="Master Password"
               autoFocus
               disabled={busy}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5 pr-10 font-mono text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5 pr-10 font-mono text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none disabled:opacity-50"
             />
             <button
               type="button"
+              disabled={busy}
               onClick={() => setShowPw((v) => !v)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 disabled:opacity-40 cursor-pointer"
               tabIndex={-1}
             >
               {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -108,8 +146,9 @@ export function RepromptModal({
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
-              onClick={onCancel}
-              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+              disabled={busy}
+              onClick={safeCancel}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
             >
               Cancel
             </button>

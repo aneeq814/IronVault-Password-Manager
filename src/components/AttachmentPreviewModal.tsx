@@ -5,7 +5,9 @@ import {
   FileText,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Paperclip,
+  ShieldAlert,
   ShieldCheck,
   X,
   ZoomIn,
@@ -18,8 +20,10 @@ interface AttachmentPreviewModalProps {
   itemId: string;
   attachment: AttachmentMeta;
   sessionToken: string | null;
+  disableEscape?: boolean;
   onExport: (att: AttachmentMeta) => void;
   onCopy: (secret: string, label: string) => Promise<void>;
+  onRequestReprompt?: () => void;
   onClose: () => void;
 }
 
@@ -39,40 +43,72 @@ function isTextLikeMime(mime: string, filename: string): boolean {
   ) {
     return true;
   }
+  if (!filename.includes(".")) return false;
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-  return ["txt", "md", "json", "csv", "pem", "crt", "cer", "pub", "key", "log", "env", "yaml", "yml", "toml"].includes(ext);
+  return [
+    "txt",
+    "md",
+    "json",
+    "csv",
+    "pem",
+    "crt",
+    "cer",
+    "pub",
+    "key",
+    "log",
+    "env",
+    "yaml",
+    "yml",
+    "toml",
+  ].includes(ext);
 }
 
 export function AttachmentPreviewModal({
   itemId,
   attachment,
   sessionToken,
+  disableEscape = false,
   onExport,
   onCopy,
+  onRequestReprompt,
   onClose,
 }: AttachmentPreviewModalProps) {
   const [zoom, setZoom] = useState(1);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textError, setTextError] = useState<string | null>(null);
   const [loadingText, setLoadingText] = useState(false);
+  const [imgError, setImgError] = useState(false);
 
   const isImg = isImageMime(attachment.mime_type);
   const isPdf = isPdfMime(attachment.mime_type);
-  const isText = !isImg && !isPdf && isTextLikeMime(attachment.mime_type, attachment.filename);
+  const isText =
+    !isImg && !isPdf && isTextLikeMime(attachment.mime_type, attachment.filename);
 
   useEffect(() => {
+    setZoom(1);
+    setTextContent(null);
+    setTextError(null);
+    setImgError(false);
+  }, [attachment.id, itemId]);
+
+  useEffect(() => {
+    if (disableEscape) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, disableEscape]);
 
   useEffect(() => {
     if (!isText) return;
     let cancelled = false;
     setLoadingText(true);
     setTextError(null);
+    setTextContent(null);
     void api
       .previewTextAttachment(itemId, attachment.id)
       .then((txt) => {
@@ -89,8 +125,9 @@ export function AttachmentPreviewModal({
     };
   }, [isText, itemId, attachment.id]);
 
-  const previewUrl =
-    sessionToken ? getAttachmentPreviewUrl(sessionToken, itemId, attachment.id) : null;
+  const previewUrl = sessionToken
+    ? getAttachmentPreviewUrl(sessionToken, itemId, attachment.id)
+    : null;
 
   return (
     <div
@@ -125,7 +162,7 @@ export function AttachmentPreviewModal({
         </div>
 
         <div className="flex items-center gap-2">
-          {isImg && (
+          {isImg && !imgError && (
             <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-1.5 py-1">
               <button
                 type="button"
@@ -182,33 +219,91 @@ export function AttachmentPreviewModal({
 
       {/* Content Stage */}
       <div
-        className="flex flex-1 min-h-0 items-center justify-center overflow-auto p-6"
-        onClick={(e) => e.stopPropagation()}
+        className="flex flex-1 min-h-0 overflow-auto p-6"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose();
+          } else {
+            e.stopPropagation();
+          }
+        }}
       >
-        {isImg && previewUrl ? (
+        {isImg && previewUrl && !imgError ? (
           <img
             src={previewUrl}
             alt={attachment.filename}
             crossOrigin="anonymous"
+            onClick={(e) => e.stopPropagation()}
             onDoubleClick={() => setZoom((z) => (z === 1 ? 2 : 1))}
-            style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
-            className="max-h-full max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-150 select-none"
+            onError={() => setImgError(true)}
+            style={{
+              transform: `scale(${zoom})`,
+              transformOrigin: zoom > 1 ? "top left" : "center center",
+            }}
+            className="m-auto max-h-full max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-150 select-none"
           />
+        ) : isImg && imgError ? (
+          <div
+            className="m-auto flex flex-col items-center justify-center rounded-2xl border border-amber-500/35 bg-zinc-900/90 p-8 text-center max-w-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <ShieldAlert className="h-10 w-10 text-amber-400 mb-3" />
+            <p className="text-sm font-semibold text-zinc-100">
+              Preview Could Not Load
+            </p>
+            <p className="mt-1 text-xs text-zinc-400">
+              The 15-second Master Password re-prompt clearance may have expired, or the image format is unsupported by the viewer.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              {onRequestReprompt && (
+                <button
+                  type="button"
+                  onClick={onRequestReprompt}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 cursor-pointer"
+                >
+                  <Lock className="h-3.5 w-3.5" /> Re-verify &amp; Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onExport(attachment)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" /> Export Decrypted Copy
+              </button>
+            </div>
+          </div>
         ) : isPdf && previewUrl ? (
           <iframe
             src={previewUrl}
             title={attachment.filename}
-            className="h-full w-full max-w-5xl rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+            className="m-auto h-full w-full max-w-5xl rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl"
           />
         ) : isText ? (
-          <div className="h-full w-full max-w-4xl overflow-auto rounded-xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl">
+          <div
+            className="m-auto h-full w-full max-w-4xl overflow-auto rounded-xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             {loadingText ? (
               <div className="flex h-full items-center justify-center gap-2 text-xs text-zinc-400">
                 <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
                 Decrypting text attachment in RAM…
               </div>
             ) : textError ? (
-              <div className="text-xs text-amber-300">{textError}</div>
+              <div className="space-y-3 text-xs text-amber-300">
+                <p>{textError}</p>
+                {onRequestReprompt &&
+                  textError.toLowerCase().includes("re-verification") && (
+                    <button
+                      type="button"
+                      onClick={onRequestReprompt}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 cursor-pointer"
+                    >
+                      <Lock className="h-3.5 w-3.5" /> Re-verify Master Password
+                    </button>
+                  )}
+              </div>
             ) : (
               <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-zinc-200 selectable">
                 {textContent}
@@ -216,7 +311,10 @@ export function AttachmentPreviewModal({
             )}
           </div>
         ) : (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-900/70 p-8 text-center max-w-md">
+          <div
+            className="m-auto flex flex-col items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-900/70 p-8 text-center max-w-md"
+            onClick={(e) => e.stopPropagation()}
+          >
             <Paperclip className="h-10 w-10 text-zinc-500 mb-3" />
             <p className="text-sm font-semibold text-zinc-200">{attachment.filename}</p>
             <p className="mt-1 text-xs text-zinc-400">

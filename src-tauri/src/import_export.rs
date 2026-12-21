@@ -1,20 +1,49 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
 use rand::{rngs::OsRng, RngCore};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::autotype::extract_url_host;
-use crate::crypto::{derive_master_key, encrypt_aead, KdfParams};
-use crate::vault::{
-    CardData, CustomField, CustomFieldType, Folder, ItemData, LoginData, SecureNoteData, VaultItem,
-    VaultPayload,
+use crate::crypto::{
+    decrypt_aead, derive_master_key, encrypt_aead, validate_kdf_params, KdfParams, NONCE_LEN,
 };
+use crate::vault::{
+    CardData, CustomField, CustomFieldType, Folder, IdentityData, ItemData, LoginData,
+    PasswordHistoryEntry, SecureNoteData, VaultItem, VaultPayload,
+};
+
+const MAX_PASSWORD_HISTORY_ENTRIES: usize = 10;
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    let opt = Option::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
+
+fn ensure_parent_dir(path: &Path) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    Ok(())
+}
+
+fn unique_sibling_tmp(dest: &Path, suffix: &str) -> PathBuf {
+    let mut os = OsString::from(dest.as_os_str());
+    os.push(format!(".{}.{}.tmp", suffix, uuid::Uuid::new_v4().simple()));
+    PathBuf::from(os)
+}
 
 #[derive(Debug, Error)]
 pub enum ImportExportError {
@@ -41,9 +70,11 @@ pub struct ImportResult {
 #[derive(Debug, Deserialize)]
 struct BwExportJson {
     #[serde(default)]
+    encrypted: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     folders: Vec<BwFolder>,
     #[serde(default)]
-    items: Vec<BwItem>,
+    items: Option<Vec<BwItem>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,11 +91,22 @@ struct BwItem {
     name: Option<String>,
     notes: Option<String>,
     favorite: Option<bool>,
+    reprompt: Option<u8>,
     folder_id: Option<String>,
     login: Option<BwLogin>,
     card: Option<BwCard>,
-    #[serde(default)]
+    identity: Option<BwIdentity>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     fields: Vec<BwField>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    password_history: Vec<BwPasswordHistory>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BwPasswordHistory {
+    last_used_date: Option<String>,
+    password: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,7 +114,7 @@ struct BwLogin {
     username: Option<String>,
     password: Option<String>,
     totp: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     uris: Vec<BwUri>,
 }
 
@@ -93,6 +135,28 @@ struct BwCard {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BwIdentity {
+    title: Option<String>,
+    first_name: Option<String>,
+    middle_name: Option<String>,
+    last_name: Option<String>,
+    address1: Option<String>,
+    address2: Option<String>,
+    address3: Option<String>,
+    city: Option<String>,
+    state: Option<String>,
+    postal_code: Option<String>,
+    country: Option<String>,
+    company: Option<String>,
+    email: Option<String>,
+    phone: Option<String>,
+    ssn: Option<String>,
+    passport_number: Option<String>,
+    license_number: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct BwField {
     name: Option<String>,
     value: Option<String>,
@@ -104,28 +168,47 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
     let parsed: BwExportJson = serde_json::from_str(raw)
         .map_err(|e| ImportExportError::ParseFailed(format!("Invalid Bitwarden JSON: {}", e)))?;
 
+    if parsed.encrypted {
+        return Err(ImportExportError::ParseFailed(
+            "Encrypted Bitwarden JSON exports are not supported. Export an unencrypted Bitwarden JSON instead and shred it after importing."
+                .to_string(),
+        ));
+    }
+
+    let parsed_items = parsed.items.ok_or_else(|| {
+        ImportExportError::ParseFailed(
+            "Unrecognized Bitwarden JSON: missing 'items' array".to_string(),
+        )
+    })?;
+
     let now = Utc::now().to_rfc3339();
     let mut folder_map: HashMap<String, String> = HashMap::new();
     let mut folders = Vec::new();
 
     for f in parsed.folders {
+        let trimmed_name = f.name.trim().to_string();
+        if trimmed_name.is_empty() {
+            continue;
+        }
         let new_id = format!("folder-{}", uuid::Uuid::new_v4());
         folder_map.insert(f.id, new_id.clone());
         folders.push(Folder {
             id: new_id,
-            name: f.name,
+            name: trimmed_name,
         });
     }
 
     let mut items = Vec::new();
-    for item in parsed.items {
+    for item in parsed_items {
         let title = item
             .name
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Untitled Imported Item".to_string());
         let folder_id = item
             .folder_id
             .and_then(|fid| folder_map.get(&fid).cloned());
         let favorite = item.favorite.unwrap_or(false);
+        let reprompt = item.reprompt.unwrap_or(0) == 1;
         let notes = item.notes.unwrap_or_default();
 
         let custom_fields: Vec<CustomField> = item
@@ -140,6 +223,22 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
                     _ => CustomFieldType::Text,
                 },
             })
+            .collect();
+
+        let password_history: Vec<PasswordHistoryEntry> = item
+            .password_history
+            .into_iter()
+            .filter_map(|h| {
+                let pw = h.password?;
+                if pw.is_empty() {
+                    return None;
+                }
+                Some(PasswordHistoryEntry {
+                    password: pw,
+                    changed_at: h.last_used_date.unwrap_or_else(|| now.clone()),
+                })
+            })
+            .take(MAX_PASSWORD_HISTORY_ENTRIES)
             .collect();
 
         let data = match item.item_type {
@@ -163,7 +262,7 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
                     totp_secret: l.totp.filter(|s| !s.trim().is_empty()),
                     notes,
                     custom_fields,
-                    password_history: vec![],
+                    password_history,
                     password_updated_at: now.clone(),
                     auto_type_sequence: None,
                     auto_type_window_patterns: vec![],
@@ -192,7 +291,75 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
                     notes,
                 })
             }
-            _ => ItemData::SecureNote(SecureNoteData { content: notes }),
+            4 => {
+                let id = item.identity.unwrap_or(BwIdentity {
+                    title: None,
+                    first_name: None,
+                    middle_name: None,
+                    last_name: None,
+                    address1: None,
+                    address2: None,
+                    address3: None,
+                    city: None,
+                    state: None,
+                    postal_code: None,
+                    country: None,
+                    company: None,
+                    email: None,
+                    phone: None,
+                    ssn: None,
+                    passport_number: None,
+                    license_number: None,
+                });
+                let full_name = [id.first_name, id.middle_name, id.last_name]
+                    .into_iter()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let address2 = [id.address2, id.address3]
+                    .into_iter()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ItemData::Identity(IdentityData {
+                    full_name,
+                    prefix: id.title.unwrap_or_default(),
+                    username: String::new(),
+                    email: id.email.unwrap_or_default(),
+                    phone: id.phone.unwrap_or_default(),
+                    company: id.company.unwrap_or_default(),
+                    address1: id.address1.unwrap_or_default(),
+                    address2,
+                    city: id.city.unwrap_or_default(),
+                    state: id.state.unwrap_or_default(),
+                    postal_code: id.postal_code.unwrap_or_default(),
+                    country: id.country.unwrap_or_default(),
+                    national_id: id.ssn.unwrap_or_default(),
+                    passport_number: id.passport_number.unwrap_or_default(),
+                    drivers_license: id.license_number.unwrap_or_default(),
+                    tax_id: String::new(),
+                    custom_fields,
+                    notes,
+                })
+            }
+            _ => {
+                let mut content = notes;
+                if !custom_fields.is_empty() {
+                    if !content.is_empty() {
+                        content.push_str("\n\n");
+                    }
+                    for cf in custom_fields {
+                        if !cf.name.is_empty() || !cf.value.is_empty() {
+                            content.push_str(&format!("{}: {}\n", cf.name, cf.value));
+                        }
+                    }
+                }
+                ItemData::SecureNote(SecureNoteData { content })
+            }
         };
 
         items.push(VaultItem {
@@ -202,7 +369,7 @@ pub fn parse_bitwarden_json(raw: &str) -> Result<ImportResult, ImportExportError
             folder_id,
             tags: vec!["imported".to_string()],
             data,
-            reprompt: false,
+            reprompt,
             attachments: vec![],
             created_at: now.clone(),
             updated_at: now.clone(),
@@ -236,6 +403,8 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
     let i_type = idx("type");
     let i_name = idx("name");
     let i_notes = idx("notes");
+    let i_fields = idx("fields");
+    let i_reprompt = idx("reprompt");
     let i_uri = idx("login_uri");
     let i_user = idx("login_username");
     let i_pass = idx("login_password");
@@ -254,11 +423,19 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
 
     for rec in rdr.records() {
         let rec = rec.map_err(|e| ImportExportError::ParseFailed(e.to_string()))?;
+        // Skip completely empty CSV rows
+        if rec.iter().all(|f| f.trim().is_empty()) {
+            continue;
+        }
         let get = |pos: Option<usize>| -> String {
             pos.and_then(|i| rec.get(i))
                 .unwrap_or("")
                 .trim()
                 .to_string()
+        };
+        // Never trim passwords — leading/trailing whitespace is significant!
+        let get_raw = |pos: Option<usize>| -> String {
+            pos.and_then(|i| rec.get(i)).unwrap_or("").to_string()
         };
 
         let folder_name = get(i_folder);
@@ -285,11 +462,37 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
             }
         };
         let favorite = matches!(get(i_fav).to_ascii_lowercase().as_str(), "1" | "true");
+        let reprompt = matches!(get(i_reprompt).to_ascii_lowercase().as_str(), "1" | "true");
         let item_type = get(i_type).to_ascii_lowercase();
-        let notes = get(i_notes);
+        let notes = get_raw(i_notes);
+        let custom_fields: Vec<CustomField> = get_raw(i_fields)
+            .lines()
+            .filter_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                let name = k.trim().to_string();
+                let value = v.trim_start().to_string();
+                if name.is_empty() && value.is_empty() {
+                    return None;
+                }
+                Some(CustomField {
+                    name,
+                    value,
+                    field_type: CustomFieldType::Text,
+                })
+            })
+            .collect();
 
         let data = if item_type == "note" {
-            ItemData::SecureNote(SecureNoteData { content: notes })
+            let mut content = notes;
+            if !custom_fields.is_empty() {
+                if !content.is_empty() {
+                    content.push_str("\n\n");
+                }
+                for cf in custom_fields {
+                    content.push_str(&format!("{}: {}\n", cf.name, cf.value));
+                }
+            }
+            ItemData::SecureNote(SecureNoteData { content })
         } else {
             let urls: Vec<String> = get(i_uri)
                 .split(',')
@@ -299,11 +502,11 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
             let totp = get(i_totp);
             ItemData::Login(LoginData {
                 username: get(i_user),
-                password: get(i_pass),
+                password: get_raw(i_pass),
                 urls,
                 totp_secret: if totp.is_empty() { None } else { Some(totp) },
                 notes,
-                custom_fields: vec![],
+                custom_fields,
                 password_history: vec![],
                 password_updated_at: now.clone(),
                 auto_type_sequence: None,
@@ -320,7 +523,7 @@ pub fn parse_bitwarden_csv(raw: &str) -> Result<ImportResult, ImportExportError>
             folder_id,
             tags: vec!["imported".to_string()],
             data,
-            reprompt: false,
+            reprompt,
             attachments: vec![],
             created_at: now.clone(),
             updated_at: now.clone(),
@@ -371,11 +574,17 @@ pub fn parse_keepass_csv(raw: &str) -> Result<ImportResult, ImportExportError> {
 
     for rec in rdr.records() {
         let rec = rec.map_err(|e| ImportExportError::ParseFailed(e.to_string()))?;
+        if rec.iter().all(|f| f.trim().is_empty()) {
+            continue;
+        }
         let get = |pos: Option<usize>| -> String {
             pos.and_then(|i| rec.get(i))
                 .unwrap_or("")
                 .trim()
                 .to_string()
+        };
+        let get_raw = |pos: Option<usize>| -> String {
+            pos.and_then(|i| rec.get(i)).unwrap_or("").to_string()
         };
 
         let group_name = get(i_group);
@@ -412,10 +621,10 @@ pub fn parse_keepass_csv(raw: &str) -> Result<ImportResult, ImportExportError> {
             tags: vec!["imported".to_string()],
             data: ItemData::Login(LoginData {
                 username: get(i_user),
-                password: get(i_pass),
+                password: get_raw(i_pass),
                 urls: if url.is_empty() { vec![] } else { vec![url] },
                 totp_secret: if totp.is_empty() { None } else { Some(totp) },
-                notes: get(i_notes),
+                notes: get_raw(i_notes),
                 custom_fields: vec![],
                 password_history: vec![],
                 password_updated_at: now.clone(),
@@ -547,10 +756,13 @@ fn parse_chrome_edge_rows(
     let mut skipped = Vec::new();
 
     for (record_idx, rec_res) in rdr.records().enumerate() {
-        let line_number = record_idx + 2;
         let rec = match rec_res {
             Ok(r) => r,
-            Err(_) => {
+            Err(e) => {
+                let line_number = e
+                    .position()
+                    .map(|p| p.line() as usize)
+                    .unwrap_or(record_idx + 2);
                 skipped.push(ChromeCsvSkippedRow {
                     line_number,
                     reason: "Malformed CSV row syntax".to_string(),
@@ -558,6 +770,10 @@ fn parse_chrome_edge_rows(
                 continue;
             }
         };
+        let line_number = rec
+            .position()
+            .map(|p| p.line() as usize)
+            .unwrap_or(record_idx + 2);
 
         let get = |pos: Option<usize>| -> String {
             pos.and_then(|i| rec.get(i))
@@ -635,14 +851,14 @@ pub fn preview_chrome_edge_csv(
     existing_items: &[VaultItem],
 ) -> Result<ChromeCsvPreview, ImportExportError> {
     let (rows, skipped) = parse_chrome_edge_rows(raw)?;
-    let existing_index = build_existing_login_index(existing_items);
+    let mut existing_index = build_existing_login_index(existing_items);
 
     let mut duplicates = Vec::new();
     let mut new_rows = 0usize;
 
     for row in &rows {
-        let dup = normalized_login_key(&row.url, &row.username)
-            .and_then(|k| existing_index.get(&k));
+        let key_opt = normalized_login_key(&row.url, &row.username);
+        let dup = key_opt.as_ref().and_then(|k| existing_index.get(k));
         if let Some((existing_id, existing_title)) = dup {
             duplicates.push(ChromeCsvDuplicateInfo {
                 line_number: row.line_number,
@@ -654,6 +870,15 @@ pub fn preview_chrome_edge_csv(
             });
         } else {
             new_rows += 1;
+            if let Some(k) = key_opt {
+                existing_index.insert(
+                    k,
+                    (
+                        format!("csv-line-{}", row.line_number),
+                        format!("{} (earlier CSV row #{})", row.title, row.line_number),
+                    ),
+                );
+            }
         }
     }
 
@@ -674,26 +899,12 @@ pub fn commit_chrome_edge_csv(
     target_folder_name: Option<String>,
 ) -> Result<ChromeCsvCommitResult, ImportExportError> {
     let (rows, skipped) = parse_chrome_edge_rows(raw)?;
-    let existing_index = build_existing_login_index(existing_items);
+    let mut existing_index = build_existing_login_index(existing_items);
 
-    let folder_id = target_folder_name
+    let clean_folder_name = target_folder_name
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|fname| {
-            if let Some(existing) = folders
-                .iter()
-                .find(|f| f.name.eq_ignore_ascii_case(&fname))
-            {
-                existing.id.clone()
-            } else {
-                let id = format!("folder-{}", uuid::Uuid::new_v4());
-                folders.push(Folder {
-                    id: id.clone(),
-                    name: fname,
-                });
-                id
-            }
-        });
+        .filter(|s| !s.is_empty());
+    let mut resolved_folder_id: Option<String> = None;
 
     let now = Utc::now().to_rfc3339();
     let mut imported_new = 0usize;
@@ -701,8 +912,10 @@ pub fn commit_chrome_edge_csv(
     let mut skipped_duplicates = 0usize;
 
     for row in rows {
-        let dup_id = normalized_login_key(&row.url, &row.username)
-            .and_then(|k| existing_index.get(&k))
+        let key_opt = normalized_login_key(&row.url, &row.username);
+        let dup_id = key_opt
+            .as_ref()
+            .and_then(|k| existing_index.get(k))
             .map(|(id, _)| id.clone());
 
         if let Some(existing_id) = dup_id {
@@ -713,13 +926,42 @@ pub fn commit_chrome_edge_csv(
                 }
                 DuplicateMode::Overwrite => {
                     if let Some(target) = existing_items.iter_mut().find(|i| i.id == existing_id) {
+                        // Never overwrite Master-Password-protected items silently during CSV import
+                        if target.reprompt {
+                            skipped_duplicates += 1;
+                            continue;
+                        }
                         if let ItemData::Login(ref mut l) = target.data {
-                            l.password = (*row.password).clone();
-                            l.password_updated_at = now.clone();
-                            if !row.note.is_empty() {
-                                l.notes = row.note;
+                            if l.password != *row.password {
+                                if !l.password.is_empty() {
+                                    let prev_pw = l.password.clone();
+                                    let prev_ts = if l.password_updated_at.is_empty() {
+                                        target.updated_at.clone()
+                                    } else {
+                                        l.password_updated_at.clone()
+                                    };
+                                    l.password_history.insert(
+                                        0,
+                                        PasswordHistoryEntry {
+                                            password: prev_pw,
+                                            changed_at: prev_ts,
+                                        },
+                                    );
+                                    l.password_history.truncate(MAX_PASSWORD_HISTORY_ENTRIES);
+                                }
+                                l.password = (*row.password).clone();
+                                l.password_updated_at = now.clone();
                             }
-                            if !row.url.is_empty() && !l.urls.iter().any(|u| u == &row.url) {
+                            if !row.note.is_empty() && !l.notes.contains(&row.note) {
+                                if l.notes.trim().is_empty() {
+                                    l.notes = row.note;
+                                } else {
+                                    l.notes = format!("{}\n\n{}", l.notes.trim_end(), row.note);
+                                }
+                            }
+                            if !row.url.is_empty()
+                                && !l.urls.iter().any(|u| u.eq_ignore_ascii_case(&row.url))
+                            {
                                 l.urls.push(row.url);
                             }
                         }
@@ -732,11 +974,38 @@ pub fn commit_chrome_edge_csv(
             }
         }
 
+        // Lazily create/resolve target folder only when at least one new item is inserted
+        if resolved_folder_id.is_none() {
+            if let Some(ref fname) = clean_folder_name {
+                let fid = if let Some(existing) = folders
+                    .iter()
+                    .find(|f| f.name.eq_ignore_ascii_case(fname))
+                {
+                    existing.id.clone()
+                } else {
+                    let id = format!("folder-{}", uuid::Uuid::new_v4());
+                    folders.push(Folder {
+                        id: id.clone(),
+                        name: fname.clone(),
+                    });
+                    id
+                };
+                resolved_folder_id = Some(fid);
+            }
+        }
+
+        let new_id = uuid::Uuid::new_v4().to_string();
+        if let Some(k) = key_opt {
+            existing_index
+                .entry(k)
+                .or_insert_with(|| (new_id.clone(), row.title.clone()));
+        }
+
         existing_items.push(VaultItem {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: new_id,
             title: row.title,
             favorite: false,
-            folder_id: folder_id.clone(),
+            folder_id: resolved_folder_id.clone(),
             tags: vec!["imported".to_string(), "chrome-edge".to_string()],
             data: ItemData::Login(LoginData {
                 username: row.username,
@@ -823,16 +1092,53 @@ pub fn secure_delete_file(path: &Path) -> Result<(), ImportExportError> {
     // Clear Windows READONLY attribute if present so the file can be overwritten and removed.
     let mut perms = meta.permissions();
     if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
         fs::set_permissions(path, perms)?;
     }
 
     let file_len = meta.len();
     {
+        #[cfg(windows)]
+        let mut file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+                FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+            };
+
+            // Open without following reparse points and with exclusive share_mode(0) to prevent TOCTOU
+            // symlink swaps and sharing violations after overwrite.
+            let f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(path)?;
+
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            let ok = unsafe {
+                GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info).is_ok()
+            };
+            if !ok
+                || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+                || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0
+            {
+                return Err(ImportExportError::SecureDeleteRejected(
+                    "Refusing to shred a symlink, junction, or non-regular file".into(),
+                ));
+            }
+            f
+        };
+        #[cfg(not(windows))]
         let mut file = OpenOptions::new().write(true).open(path)?;
+
+        let actual_len = file.metadata()?.len().max(file_len);
         file.seek(SeekFrom::Start(0))?;
 
-        let mut remaining = file_len;
+        let mut remaining = actual_len;
         let mut buf = Zeroizing::new(vec![0u8; 64 * 1024]);
         while remaining > 0 {
             let chunk_len = remaining.min(buf.len() as u64) as usize;
@@ -846,16 +1152,36 @@ pub fn secure_delete_file(path: &Path) -> Result<(), ImportExportError> {
     } // file handle dropped & closed here before rename/remove on Windows
 
     // Rename in the same directory to obscure the original filename in directory metadata, then unlink.
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let random_name = format!(".ivshred_{}.tmp", uuid::Uuid::new_v4().simple());
     let temp_path = parent.join(random_name);
-    fs::rename(path, &temp_path)?;
-    fs::remove_file(&temp_path)?;
+    if fs::rename(path, &temp_path).is_ok() {
+        let mut last_err = None;
+        for attempt in 0..5 {
+            match fs::remove_file(&temp_path) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 4 {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            return Err(ImportExportError::Io(e));
+        }
+    } else {
+        fs::remove_file(path)?;
+    }
 
     Ok(())
 }
 
-// --- Encrypted Backup & Password-Protected JSON Export ---
+// --- Encrypted Backup & Password-Protected JSON Export / Import ---
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PasswordProtectedExportEnvelope {
@@ -867,26 +1193,54 @@ pub struct PasswordProtectedExportEnvelope {
     pub ciphertext_b64: String,
 }
 
+#[derive(Debug, Serialize)]
+struct ExportEnvelopeAad<'a> {
+    format: &'a str,
+    version: u32,
+    exported_at: &'a str,
+    kdf_params: &'a KdfParams,
+}
+
+#[derive(Debug, Serialize)]
+struct ExportPlainPayloadRef<'a> {
+    format: &'static str,
+    exported_at: &'a str,
+    folders: &'a [Folder],
+    items: &'a [VaultItem],
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportPlainPayloadOwned {
+    #[serde(default)]
+    folders: Vec<Folder>,
+    #[serde(default)]
+    items: Vec<VaultItem>,
+}
+
 /// Copies the existing encrypted `.vault` file atomically to `dest_path`.
 pub fn export_encrypted_vault_backup(
     source_vault_path: &Path,
     dest_path: &Path,
 ) -> Result<(), ImportExportError> {
     let bytes = fs::read(source_vault_path)?;
-    if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent)?;
+    ensure_parent_dir(dest_path)?;
+    let tmp = unique_sibling_tmp(dest_path, "vaultexp");
+    let write_res = (|| -> Result<(), std::io::Error> {
+        {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, dest_path)?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(ImportExportError::Io(e));
     }
-    let tmp = dest_path.with_extension("vault.tmp");
-    {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, dest_path)?;
     Ok(())
 }
 
@@ -904,25 +1258,35 @@ pub fn export_password_protected_json(
     let export_key = derive_master_key(export_password.as_bytes(), &kdf_params, None)
         .map_err(|_| ImportExportError::EncryptionFailed)?;
 
-    let export_data = serde_json::json!({
-        "format": "ironvault-payload-v1",
-        "exported_at": Utc::now().to_rfc3339(),
-        "folders": payload.folders,
-        "items": payload.items,
-    });
+    let exported_at = Utc::now().to_rfc3339();
+    let export_data = ExportPlainPayloadRef {
+        format: "ironvault-payload-v1",
+        exported_at: &exported_at,
+        folders: &payload.folders,
+        items: &payload.items,
+    };
+    // Serialize directly from borrowed struct into a Zeroizing buffer (no unzeroized serde_json::Value)
     let plain = Zeroizing::new(
         serde_json::to_vec_pretty(&export_data)
             .map_err(|_| ImportExportError::EncryptionFailed)?,
     );
 
-    let aad = serde_json::to_vec(&kdf_params).map_err(|_| ImportExportError::EncryptionFailed)?;
+    let format = "IRONVAULT-ENCRYPTED-EXPORT";
+    let version = 2u32;
+    let aad_struct = ExportEnvelopeAad {
+        format,
+        version,
+        exported_at: &exported_at,
+        kdf_params: &kdf_params,
+    };
+    let aad = serde_json::to_vec(&aad_struct).map_err(|_| ImportExportError::EncryptionFailed)?;
     let (nonce, ct) =
         encrypt_aead(&export_key, &plain, &aad).map_err(|_| ImportExportError::EncryptionFailed)?;
 
     let envelope = PasswordProtectedExportEnvelope {
-        format: "IRONVAULT-ENCRYPTED-EXPORT".to_string(),
-        version: 1,
-        exported_at: Utc::now().to_rfc3339(),
+        format: format.to_string(),
+        version,
+        exported_at,
         kdf_params,
         nonce_b64: B64.encode(nonce),
         ciphertext_b64: B64.encode(ct),
@@ -930,21 +1294,112 @@ pub fn export_password_protected_json(
 
     let bytes =
         serde_json::to_vec_pretty(&envelope).map_err(|_| ImportExportError::EncryptionFailed)?;
-    if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent)?;
+    ensure_parent_dir(dest_path)?;
+    let tmp = unique_sibling_tmp(dest_path, "jsonexp");
+    let write_res = (|| -> Result<(), std::io::Error> {
+        {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, dest_path)?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(ImportExportError::Io(e));
     }
-    let tmp = dest_path.with_extension("json.tmp");
-    {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, dest_path)?;
     Ok(())
+}
+
+/// Decrypts and imports an `IRONVAULT-ENCRYPTED-EXPORT` JSON file (v1 or v2) produced by
+/// `export_password_protected_json`.
+pub fn parse_password_protected_json(
+    raw: &str,
+    export_password: Zeroizing<String>,
+) -> Result<ImportResult, ImportExportError> {
+    let envelope: PasswordProtectedExportEnvelope = serde_json::from_str(raw).map_err(|e| {
+        ImportExportError::ParseFailed(format!("Invalid IronVault encrypted export: {}", e))
+    })?;
+    if envelope.format != "IRONVAULT-ENCRYPTED-EXPORT" {
+        return Err(ImportExportError::ParseFailed(
+            "Unrecognized encrypted export format".to_string(),
+        ));
+    }
+    validate_kdf_params(&envelope.kdf_params).map_err(|_| {
+        ImportExportError::ParseFailed("Invalid KDF parameters in encrypted export".to_string())
+    })?;
+    let nonce_vec = B64
+        .decode(envelope.nonce_b64.as_bytes())
+        .map_err(|_| ImportExportError::ParseFailed("Invalid nonce in encrypted export".into()))?;
+    if nonce_vec.len() != NONCE_LEN {
+        return Err(ImportExportError::ParseFailed(
+            "Invalid nonce length in encrypted export".into(),
+        ));
+    }
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(&nonce_vec);
+    let ct = B64.decode(envelope.ciphertext_b64.as_bytes()).map_err(|_| {
+        ImportExportError::ParseFailed("Invalid ciphertext in encrypted export".into())
+    })?;
+
+    let export_key = derive_master_key(export_password.as_bytes(), &envelope.kdf_params, None)
+        .map_err(|_| ImportExportError::EncryptionFailed)?;
+
+    let aad = match envelope.version {
+        1 => serde_json::to_vec(&envelope.kdf_params)
+            .map_err(|_| ImportExportError::EncryptionFailed)?,
+        2 => serde_json::to_vec(&ExportEnvelopeAad {
+            format: &envelope.format,
+            version: envelope.version,
+            exported_at: &envelope.exported_at,
+            kdf_params: &envelope.kdf_params,
+        })
+        .map_err(|_| ImportExportError::EncryptionFailed)?,
+        v => {
+            return Err(ImportExportError::ParseFailed(format!(
+                "Unsupported encrypted export version {}",
+                v
+            )))
+        }
+    };
+
+    let plain = decrypt_aead(&export_key, &nonce, &ct, &aad).map_err(|_| {
+        ImportExportError::ParseFailed(
+            "Incorrect export password or corrupted encrypted export file".to_string(),
+        )
+    })?;
+    let owned: ExportPlainPayloadOwned = serde_json::from_slice(&plain).map_err(|e| {
+        ImportExportError::ParseFailed(format!("Corrupted export payload: {}", e))
+    })?;
+
+    // Assign fresh IDs to avoid colliding with existing items/folders on import
+    let mut folder_remap: HashMap<String, String> = HashMap::new();
+    let mut folders = Vec::with_capacity(owned.folders.len());
+    for f in owned.folders {
+        let new_id = format!("folder-{}", uuid::Uuid::new_v4());
+        folder_remap.insert(f.id, new_id.clone());
+        folders.push(Folder {
+            id: new_id,
+            name: f.name,
+        });
+    }
+    let mut items = Vec::with_capacity(owned.items.len());
+    for mut item in owned.items {
+        item.id = uuid::Uuid::new_v4().to_string();
+        item.folder_id = item
+            .folder_id
+            .as_deref()
+            .and_then(|fid| folder_remap.get(fid).cloned());
+        // Attachments are blob-referenced and not embedded in JSON export
+        item.attachments.clear();
+        items.push(item);
+    }
+
+    Ok(ImportResult { folders, items })
 }
 
 #[cfg(test)]

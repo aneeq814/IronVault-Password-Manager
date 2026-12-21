@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -5,6 +6,8 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::crypto::sha256_bytes;
+
+const MAX_CLIPBOARD_UTF16_UNITS: usize = 524_288;
 
 #[derive(Debug, Error)]
 pub enum WindowsSecError {
@@ -21,9 +24,15 @@ struct ClipboardGuard {
 
 static CLIPBOARD_GUARD: OnceLock<Mutex<Option<ClipboardGuard>>> = OnceLock::new();
 static CLIPBOARD_GEN: OnceLock<Mutex<u64>> = OnceLock::new();
+static CLIPBOARD_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static SESSION_MONITOR_HWND: AtomicIsize = AtomicIsize::new(0);
 
 fn guard_lock() -> &'static Mutex<Option<ClipboardGuard>> {
     CLIPBOARD_GUARD.get_or_init(|| Mutex::new(None))
+}
+
+fn io_lock() -> &'static Mutex<()> {
+    CLIPBOARD_IO_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn next_generation() -> u64 {
@@ -31,6 +40,20 @@ fn next_generation() -> u64 {
     let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
     *g = g.wrapping_add(1);
     *g
+}
+
+/// Computes the canonical SHA-256 hash of a string as it will be stored in `CF_UNICODETEXT`
+/// (truncated at the first embedded NUL and capped at `MAX_CLIPBOARD_UTF16_UNITS` UTF-16 code units).
+fn canonical_clipboard_hash(secret: &str) -> [u8; 32] {
+    let units: Zeroizing<Vec<u16>> = Zeroizing::new(
+        secret
+            .encode_utf16()
+            .take_while(|&u| u != 0)
+            .take(MAX_CLIPBOARD_UTF16_UNITS)
+            .collect(),
+    );
+    let normalized = Zeroizing::new(String::from_utf16_lossy(&units));
+    sha256_bytes(normalized.as_bytes())
 }
 
 #[cfg(windows)]
@@ -48,8 +71,11 @@ mod win_impl {
         OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
     use windows::Win32::System::Ole::CF_UNICODETEXT;
+    use windows::Win32::System::Power::RegisterSuspendResumeNotification;
     use windows::Win32::System::RemoteDesktop::{
         WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
     };
@@ -59,9 +85,10 @@ mod win_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW,
         GetMessageW, PostMessageW, RegisterClassW, SetWindowDisplayAffinity, TranslateMessage,
-        ASFW_ANY, HWND_MESSAGE, MSG, PBT_APMSUSPEND, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW,
-        WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
+        ASFW_ANY, DEVICE_NOTIFY_WINDOW_HANDLE, HWND_MESSAGE, MSG, PBT_APMSUSPEND,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+        WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WTS_CONSOLE_DISCONNECT,
+        WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
     };
 
     const WM_IRONVAULT_WAKE: u32 = WM_APP + 42;
@@ -132,14 +159,24 @@ mod win_impl {
         }
     }
 
+    fn clipboard_owner_hwnd() -> HWND {
+        let raw = SESSION_MONITOR_HWND.load(Ordering::Acquire);
+        if raw != 0 {
+            HWND(raw as *mut c_void)
+        } else {
+            HWND::default()
+        }
+    }
+
     fn open_clipboard_with_retry() -> Result<(), WindowsSecError> {
-        for _ in 0..8 {
+        let owner = clipboard_owner_hwnd();
+        for _ in 0..10 {
             unsafe {
-                if OpenClipboard(HWND::default()).is_ok() {
+                if OpenClipboard(owner).is_ok() {
                     return Ok(());
                 }
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(12));
         }
         Err(WindowsSecError::ClipboardError)
     }
@@ -170,6 +207,7 @@ mod win_impl {
     /// - `ExcludeClipboardContentFromMonitorProcessing` = 0
     /// - `CanIncludeInClipboardHistory` = 0
     /// - `CanUploadClipboardContentToCloudClipboard` = 0
+    ///
     /// so it NEVER appears in `Win + V` Clipboard History or Windows Cloud Clipboard.
     pub fn write_protected_clipboard(secret: &str) -> Result<(), WindowsSecError> {
         open_clipboard_with_retry()?;
@@ -178,8 +216,20 @@ mod win_impl {
             unsafe {
                 EmptyClipboard().map_err(|_| WindowsSecError::ClipboardError)?;
 
-                let mut wide: Zeroizing<Vec<u16>> =
-                    Zeroizing::new(secret.encode_utf16().chain(std::iter::once(0)).collect());
+                // Register exclusion formats BEFORE placing CF_UNICODETEXT so partial failures
+                // can never leak plaintext to Win+V / Cloud Clipboard.
+                set_dword_format(w!("ExcludeClipboardContentFromMonitorProcessing"), 0)?;
+                set_dword_format(w!("CanIncludeInClipboardHistory"), 0)?;
+                set_dword_format(w!("CanUploadClipboardContentToCloudClipboard"), 0)?;
+
+                let mut wide: Zeroizing<Vec<u16>> = Zeroizing::new(
+                    secret
+                        .encode_utf16()
+                        .take_while(|&u| u != 0)
+                        .take(MAX_CLIPBOARD_UTF16_UNITS)
+                        .chain(std::iter::once(0))
+                        .collect(),
+                );
                 let byte_len = wide.len() * std::mem::size_of::<u16>();
 
                 let hmem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, byte_len)
@@ -198,16 +248,14 @@ mod win_impl {
                     let _ = GlobalFree(hmem);
                     return Err(WindowsSecError::ClipboardError);
                 }
-
-                // Prevent Win+V Clipboard History, Cloud Clipboard, and clipboard monitors
-                set_dword_format(w!("ExcludeClipboardContentFromMonitorProcessing"), 0)?;
-                set_dword_format(w!("CanIncludeInClipboardHistory"), 0)?;
-                set_dword_format(w!("CanUploadClipboardContentToCloudClipboard"), 0)?;
             }
             Ok(())
         })();
 
         unsafe {
+            if result.is_err() {
+                let _ = EmptyClipboard();
+            }
             let _ = CloseClipboard();
         }
         result
@@ -215,21 +263,24 @@ mod win_impl {
 
     /// Reads the current Unicode text from Windows clipboard and compares its SHA-256 hash
     /// against `expected_hash`. Only clears the clipboard if it still holds our exact secret.
-    pub fn clear_clipboard_if_hash_matches(expected_hash: [u8; 32]) {
+    /// Returns `true` if clipboard was inspected (and cleared if matching), or `false` if busy.
+    pub fn clear_clipboard_if_hash_matches(expected_hash: [u8; 32]) -> bool {
         if open_clipboard_with_retry().is_err() {
-            return;
+            return false;
         }
 
         unsafe {
             let matches = if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() {
                 match GetClipboardData(CF_UNICODETEXT.0 as u32) {
                     Ok(handle) if !handle.0.is_null() => {
-                        let hmem = HGLOBAL(handle.0 as *mut c_void);
+                        let hmem = HGLOBAL(handle.0);
+                        let alloc_bytes = GlobalSize(hmem);
+                        let max_u16 = (alloc_bytes / std::mem::size_of::<u16>())
+                            .min(MAX_CLIPBOARD_UTF16_UNITS);
                         let ptr = GlobalLock(hmem) as *const u16;
                         if !ptr.is_null() {
                             let mut len = 0usize;
-                            // Cap scan at 1 MiB of UTF-16 code units for safety
-                            while len < 524_288 && *ptr.add(len) != 0 {
+                            while len < max_u16 && *ptr.add(len) != 0 {
                                 len += 1;
                             }
                             let slice = std::slice::from_raw_parts(ptr, len);
@@ -247,10 +298,13 @@ mod win_impl {
                 false
             };
 
-            if matches {
-                let _ = EmptyClipboard();
-            }
+            let cleared_ok = if matches {
+                EmptyClipboard().is_ok()
+            } else {
+                true
+            };
             let _ = CloseClipboard();
+            cleared_ok
         }
     }
 
@@ -368,13 +422,19 @@ mod win_impl {
                 Err(_) => return,
             };
 
+            SESSION_MONITOR_HWND.store(hwnd.0 as isize, Ordering::Release);
             let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+            // Explicitly register for suspend/resume notifications so HWND_MESSAGE receives
+            // WM_POWERBROADCAST (PBT_APMSUSPEND) on sleep and hibernate.
+            let _power_notify =
+                RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE);
 
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            SESSION_MONITOR_HWND.store(0, Ordering::Release);
         });
     }
 }
@@ -385,13 +445,14 @@ pub fn copy_secret_to_clipboard(
     secret: Zeroizing<String>,
     clear_after_secs: u64,
 ) -> Result<(), WindowsSecError> {
-    let secret_hash = sha256_bytes(secret.as_bytes());
-
-    #[cfg(windows)]
-    win_impl::write_protected_clipboard(&secret)?;
-
-    let generation = next_generation();
+    let secret_hash = canonical_clipboard_hash(&secret);
+    let generation;
     {
+        let _io = io_lock().lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(windows)]
+        win_impl::write_protected_clipboard(&secret)?;
+
+        generation = next_generation();
         let mut g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
         *g = Some(ClipboardGuard {
             generation,
@@ -402,20 +463,34 @@ pub fn copy_secret_to_clipboard(
     let delay = clear_after_secs.clamp(5, 300);
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(delay));
-        let should_clear = {
-            let mut g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
-            match g.as_ref() {
-                Some(active) if active.generation == generation => {
-                    let h = active.secret_hash;
-                    *g = None;
-                    Some(h)
+        for attempt in 0..5 {
+            let _io = io_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let expected_hash = {
+                let g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
+                match g.as_ref() {
+                    Some(active) if active.generation == generation => Some(active.secret_hash),
+                    _ => None,
                 }
-                _ => None,
-            }
-        };
-        if let Some(expected_hash) = should_clear {
+            };
+            let Some(hash) = expected_hash else {
+                return;
+            };
             #[cfg(windows)]
-            win_impl::clear_clipboard_if_hash_matches(expected_hash);
+            let cleared = win_impl::clear_clipboard_if_hash_matches(hash);
+            #[cfg(not(windows))]
+            let cleared = true;
+
+            if cleared {
+                let mut g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(g.as_ref(), Some(active) if active.generation == generation) {
+                    *g = None;
+                }
+                return;
+            }
+            drop(_io);
+            if attempt < 4 {
+                thread::sleep(Duration::from_millis(200));
+            }
         }
     });
 
@@ -424,13 +499,59 @@ pub fn copy_secret_to_clipboard(
 
 /// Immediately clears the clipboard if it still holds the last secret IronVault copied.
 pub fn clear_clipboard_if_owned() {
-    let expected = {
-        let mut g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
-        g.take().map(|guard| guard.secret_hash)
+    let retry_needed = {
+        let _io = io_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let expected = {
+            let g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
+            g.as_ref().map(|guard| (guard.generation, guard.secret_hash))
+        };
+        if let Some((gen_id, hash)) = expected {
+            #[cfg(windows)]
+            let cleared = win_impl::clear_clipboard_if_hash_matches(hash);
+            #[cfg(not(windows))]
+            let cleared = true;
+
+            if cleared {
+                let mut g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(g.as_ref(), Some(active) if active.generation == gen_id) {
+                    *g = None;
+                }
+                None
+            } else {
+                Some((gen_id, hash))
+            }
+        } else {
+            None
+        }
     };
-    if let Some(hash) = expected {
-        #[cfg(windows)]
-        win_impl::clear_clipboard_if_hash_matches(hash);
+
+    // If another application temporarily held the clipboard open, retry asynchronously so the
+    // secret is never left stranded on the clipboard after vault lock.
+    if let Some((gen_id, hash)) = retry_needed {
+        thread::spawn(move || {
+            for _ in 0..10 {
+                thread::sleep(Duration::from_millis(150));
+                let _io = io_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let still_active = {
+                    let g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
+                    matches!(g.as_ref(), Some(active) if active.generation == gen_id)
+                };
+                if !still_active {
+                    return;
+                }
+                #[cfg(windows)]
+                let cleared = win_impl::clear_clipboard_if_hash_matches(hash);
+                #[cfg(not(windows))]
+                let cleared = true;
+                if cleared {
+                    let mut g = guard_lock().lock().unwrap_or_else(|e| e.into_inner());
+                    if matches!(g.as_ref(), Some(active) if active.generation == gen_id) {
+                        *g = None;
+                    }
+                    return;
+                }
+            }
+        });
     }
 }
 

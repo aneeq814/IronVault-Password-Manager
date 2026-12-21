@@ -1,7 +1,11 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -12,16 +16,17 @@ use crate::attachments::{
     export_attachment_to_file,
 };
 use crate::audit::{
-    check_passwords_against_offline_hibp_file, run_vault_health_audit, OfflineHibpReport,
-    VaultHealthReport,
+    check_passwords_against_offline_hibp_file_with_clearance,
+    run_vault_health_audit_with_clearance, OfflineHibpReport, VaultHealthReport,
 };
 use crate::auth::{
     AuthenticatorEntryDto, KeyfileChangeAction, TotpSetupConfirmDto, TotpSetupInitDto,
     UnlockStepResult, VaultManager, VaultStatusDto,
 };
 use crate::autotype::{
-    capture_foreground_window, focus_and_inject_autotype, parse_autotype_sequence,
-    resolve_autotype_actions, AutoTypeCandidateDto, CapturedWindow, DEFAULT_AUTOTYPE_SEQUENCE,
+    capture_external_foreground_window, focus_and_inject_autotype, parse_autotype_sequence,
+    resolve_autotype_actions, resolve_autotype_sequence_for_window, AutoTypeCandidateDto,
+    CapturedWindow,
 };
 use crate::backup::{
     create_full_backup_bundle_with_progress, verify_and_restore_backup_bundle_with_progress,
@@ -34,35 +39,44 @@ use crate::browser_bridge::{
 };
 use crate::crypto::generate_keyfile_bytes;
 use crate::generator::{
-    generate_passphrase, generate_password, GeneratedSecret, PassphraseGenOptions,
-    PasswordGenOptions,
+    generate_passphrase, generate_password, generate_username, GeneratedSecret,
+    PassphraseGenOptions, PasswordGenOptions, UsernameGenOptions,
 };
 use crate::import_export::{
-    export_encrypted_vault_backup, export_password_protected_json, ChromeCsvCommitResult,
-    ChromeCsvPreview, DuplicateMode, GenericImportResult,
+    export_encrypted_vault_backup, export_password_protected_json, parse_password_protected_json,
+    ChromeCsvCommitResult, ChromeCsvPreview, DuplicateMode, GenericImportResult,
 };
 use crate::media::{
-    delete_media_blobs, detect_media_type, encrypt_bytes_to_variant, encrypt_file_to_blob,
-    export_blob_to_file, MediaVariant, DEFAULT_MEDIA_CHUNK_SIZE,
+    delete_media_blobs, delete_media_variant, detect_media_type, encrypt_bytes_to_variant,
+    encrypt_file_to_blob, export_blob_to_file, MediaVariant, DEFAULT_MEDIA_CHUNK_SIZE,
 };
+use crate::pin_unlock::PinStatusDto;
 use crate::qr_scan::{
     scan_totp_qr_from_clipboard, scan_totp_qr_from_file, scan_totp_qr_from_screen,
     ScannedTotpAccount,
 };
 use crate::totp::{compute_item_totp, TotpCodeInfo};
 use crate::vault::{AccessLogEntry, Folder, MediaItem, VaultItem, VaultSettings};
-use crate::windows_hello::HelloStatusDto;
+use crate::windows_hello::{
+    check_windows_hello_availability, request_windows_hello_verification_for_window, HelloError,
+    HelloStatusDto,
+};
 use crate::windows_sec::{
     clear_clipboard_if_owned, copy_secret_to_clipboard, set_window_screen_shield,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+const MAX_CSV_PREVIEW_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB cap
+
 pub struct AppState {
     pub vault: Arc<Mutex<VaultManager>>,
     pub last_external_window: Arc<Mutex<Option<CapturedWindow>>>,
     pub pending_autotype_window: Arc<Mutex<Option<CapturedWindow>>>,
     pub browser_bridge: Arc<Mutex<BrowserBridgeState>>,
+    pub autotype_in_flight: Arc<AtomicBool>,
+    pub qr_screen_scan_busy: Arc<AtomicBool>,
+    pub backup_restore_lock: Arc<Mutex<()>>,
 }
 
 pub fn lock_vault_and_notify(app: &AppHandle, state: &Arc<Mutex<VaultManager>>, reason: &str) {
@@ -72,6 +86,15 @@ pub fn lock_vault_and_notify(app: &AppHandle, state: &Arc<Mutex<VaultManager>>, 
         mgr.lock();
         active
     };
+    if let Some(app_state) = app.try_state::<AppState>() {
+        let mut p = app_state
+            .pending_autotype_window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *p = None;
+    }
+    // Always re-enable Screen Shield when locked so WDA_NONE never persists on UnlockScreen
+    let _ = apply_window_screen_shield(app, true);
     clear_clipboard_if_owned();
     if was_active {
         let _ = app.emit("vault-locked", reason);
@@ -95,6 +118,17 @@ pub fn apply_window_screen_shield(app: &AppHandle, enabled: bool) -> Result<(), 
     Ok(())
 }
 
+/// Surfaces the main window without resetting active navigation (used by tray icon & single-instance wake).
+pub fn wake_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let _ = app.emit("window-woken", ());
+    }
+}
+
+/// Explicitly summons IronVault and requests Quick Search focus (Global Search hotkey).
 pub fn summon_main_window_for_search(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -107,8 +141,27 @@ pub fn summon_main_window_for_search(app: &AppHandle) {
 fn parse_shortcut_str(hotkey_str: &str) -> Result<Shortcut, String> {
     let normalized = hotkey_str
         .trim()
-        .replace("Ctrl+", "Control+")
-        .replace("ctrl+", "Control+");
+        .split('+')
+        .map(|part| {
+            let p = part.trim();
+            if p.eq_ignore_ascii_case("ctrl") || p.eq_ignore_ascii_case("control") {
+                "Control".to_string()
+            } else if p.eq_ignore_ascii_case("alt") {
+                "Alt".to_string()
+            } else if p.eq_ignore_ascii_case("shift") {
+                "Shift".to_string()
+            } else if p.eq_ignore_ascii_case("super")
+                || p.eq_ignore_ascii_case("win")
+                || p.eq_ignore_ascii_case("meta")
+                || p.eq_ignore_ascii_case("cmd")
+            {
+                "Super".to_string()
+            } else {
+                p.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+");
     normalized
         .parse()
         .map_err(|_| format!("Invalid global hotkey: {}", hotkey_str))
@@ -123,20 +176,30 @@ pub fn register_global_hotkeys(
     let summon_trimmed = summon_hotkey.trim();
     let autotype_trimmed = autotype_hotkey.trim();
 
-    if !summon_trimmed.is_empty()
-        && !autotype_trimmed.is_empty()
-        && summon_trimmed.eq_ignore_ascii_case(autotype_trimmed)
-    {
-        return Err(
-            "Global Search hotkey and Global Auto-Type hotkey cannot be identical".to_string(),
-        );
+    // Parse & validate BOTH shortcuts BEFORE touching currently registered hotkeys!
+    let summon_parsed = if !summon_trimmed.is_empty() {
+        Some(parse_shortcut_str(summon_trimmed)?)
+    } else {
+        None
+    };
+    let autotype_parsed = if !autotype_trimmed.is_empty() {
+        Some(parse_shortcut_str(autotype_trimmed)?)
+    } else {
+        None
+    };
+
+    if let (Some(ref s1), Some(ref s2)) = (&summon_parsed, &autotype_parsed) {
+        if s1 == s2 {
+            return Err(
+                "Global Search hotkey and Global Auto-Type hotkey cannot be identical".to_string(),
+            );
+        }
     }
 
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    if !summon_trimmed.is_empty() {
-        let shortcut = parse_shortcut_str(summon_trimmed)?;
+    if let Some(shortcut) = summon_parsed {
         let app_clone = app.clone();
         gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
@@ -146,14 +209,13 @@ pub fn register_global_hotkeys(
         .map_err(|e| format!("Failed to register global hotkey '{}': {}", summon_hotkey, e))?;
     }
 
-    if !autotype_trimmed.is_empty() {
-        let shortcut = parse_shortcut_str(autotype_trimmed)?;
+    if let Some(shortcut) = autotype_parsed {
         let app_clone = app.clone();
         let pending_clone = Arc::clone(&pending_autotype_window);
         gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                // Capture active target window BEFORE surfacing IronVault!
-                let captured = capture_foreground_window();
+                // Capture active external target window BEFORE surfacing IronVault (ignoring IronVault's own PID)!
+                let captured = capture_external_foreground_window(std::process::id());
                 {
                     let mut p = pending_clone.lock().unwrap_or_else(|e| e.into_inner());
                     *p = captured.clone();
@@ -167,6 +229,7 @@ pub fn register_global_hotkeys(
             }
         })
         .map_err(|e| {
+            let _ = gs.unregister_all();
             format!(
                 "Failed to register Auto-Type hotkey '{}': {}",
                 autotype_hotkey, e
@@ -175,6 +238,21 @@ pub fn register_global_hotkeys(
     }
 
     Ok(())
+}
+
+fn main_window_hwnd_raw(app: &AppHandle) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        app.get_webview_window("main")
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize)
+            .filter(|&h| h != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        None
+    }
 }
 
 // --- Vault Lifecycle & Authentication Commands ---
@@ -187,13 +265,30 @@ pub fn get_vault_status(state: State<'_, AppState>) -> Result<VaultStatusDto, St
 
 #[tauri::command]
 pub fn set_vault_path(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<VaultStatusDto, String> {
-    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.set_vault_path(PathBuf::from(path), true)
-        .map_err(|e| e.to_string())?;
-    Ok(mgr.status())
+    let (status, was_active) = {
+        let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+        let active = !matches!(mgr.state, crate::auth::VaultState::Locked);
+        mgr.set_vault_path(PathBuf::from(path), true)
+            .map_err(|e| e.to_string())?;
+        (mgr.status(), active)
+    };
+    {
+        let mut p = state
+            .pending_autotype_window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *p = None;
+    }
+    let _ = apply_window_screen_shield(&app, true);
+    clear_clipboard_if_owned();
+    if was_active {
+        let _ = app.emit("vault-locked", "vault_switched");
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -201,101 +296,114 @@ pub fn generate_keyfile(dest_path: String) -> Result<String, String> {
     let bytes = generate_keyfile_bytes();
     let path = PathBuf::from(&dest_path);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
     }
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
-    f.write_all(&bytes).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
+    let mut tmp_os = OsString::from(path.as_os_str());
+    tmp_os.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = PathBuf::from(tmp_os);
+    let write_res = (|| -> Result<(), std::io::Error> {
+        {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     Ok(dest_path)
 }
 
 #[tauri::command]
-pub fn create_vault(
+pub async fn create_vault(
     app: AppHandle,
     state: State<'_, AppState>,
     master_password: String,
     keyfile_path: Option<String>,
 ) -> Result<VaultStatusDto, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let pending_at = Arc::clone(&state.pending_autotype_window);
     let pw = Zeroizing::new(master_password);
     let kf_path = keyfile_path
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
-    let status = {
-        let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
         mgr.create_vault(pw, kf_path.as_deref())
-            .map_err(|e| e.to_string())?
-    };
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Vault creation task failed: {}", e))??;
+
     if let Some(ref s) = status.settings {
         let _ = apply_window_screen_shield(&app, s.screen_shield_enabled);
-        let _ = register_global_hotkeys(
-            &app,
-            &s.global_hotkey,
-            &s.auto_type_hotkey,
-            Arc::clone(&state.pending_autotype_window),
-        );
+        let _ = register_global_hotkeys(&app, &s.global_hotkey, &s.auto_type_hotkey, pending_at);
     }
     Ok(status)
 }
 
 #[tauri::command]
-pub fn unlock_with_password(
+pub async fn unlock_with_password(
     app: AppHandle,
     state: State<'_, AppState>,
     master_password: String,
     keyfile_path: Option<String>,
 ) -> Result<UnlockStepResult, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let pending_at = Arc::clone(&state.pending_autotype_window);
     let pw = Zeroizing::new(master_password);
     let kf_path = keyfile_path
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
-    let (res, settings) = {
-        let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    let (res, settings) = tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
         let res = mgr
             .unlock_with_password(pw, kf_path.as_deref())
             .map_err(|e| e.to_string())?;
         let settings = mgr.get_settings().ok();
-        (res, settings)
-    };
+        Ok::<_, String>((res, settings))
+    })
+    .await
+    .map_err(|e| format!("Unlock task failed: {}", e))??;
+
     if let Some(s) = settings {
         let _ = apply_window_screen_shield(&app, s.screen_shield_enabled);
-        let _ = register_global_hotkeys(
-            &app,
-            &s.global_hotkey,
-            &s.auto_type_hotkey,
-            Arc::clone(&state.pending_autotype_window),
-        );
+        let _ = register_global_hotkeys(&app, &s.global_hotkey, &s.auto_type_hotkey, pending_at);
     }
     Ok(res)
 }
 
 #[tauri::command]
-pub fn verify_unlock_totp(
+pub async fn verify_unlock_totp(
     app: AppHandle,
     state: State<'_, AppState>,
     code: String,
 ) -> Result<UnlockStepResult, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let pending_at = Arc::clone(&state.pending_autotype_window);
     let code_z = Zeroizing::new(code);
-    let (res, settings) = {
-        let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    let (res, settings) = tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
         let res = mgr
             .verify_unlock_totp(&code_z)
             .map_err(|e| e.to_string())?;
         let settings = mgr.get_settings().ok();
-        (res, settings)
-    };
+        Ok::<_, String>((res, settings))
+    })
+    .await
+    .map_err(|e| format!("2FA verification task failed: {}", e))??;
+
     if let Some(s) = settings {
         let _ = apply_window_screen_shield(&app, s.screen_shield_enabled);
-        let _ = register_global_hotkeys(
-            &app,
-            &s.global_hotkey,
-            &s.auto_type_hotkey,
-            Arc::clone(&state.pending_autotype_window),
-        );
+        let _ = register_global_hotkeys(&app, &s.global_hotkey, &s.auto_type_hotkey, pending_at);
     }
     Ok(res)
 }
@@ -353,25 +461,35 @@ pub fn disable_totp(
 }
 
 #[tauri::command]
-pub fn regenerate_recovery_codes(
+pub async fn regenerate_recovery_codes(
     state: State<'_, AppState>,
     master_password: String,
+    totp_code: Option<String>,
 ) -> Result<Vec<String>, String> {
+    let vault_arc = Arc::clone(&state.vault);
     let pw = Zeroizing::new(master_password);
-    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.regenerate_recovery_codes(pw)
-        .map_err(|e| e.to_string())
+    let totp = totp_code.map(Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.regenerate_recovery_codes(pw, totp.as_deref().map(|s| s.as_str()))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Recovery code regeneration failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn change_master_password(
+pub async fn change_master_password(
     state: State<'_, AppState>,
     current_password: String,
+    totp_code: Option<String>,
     new_password: String,
     keyfile_mode: String, // "keep" | "remove" | "set"
     keyfile_path: Option<String>,
 ) -> Result<(), String> {
+    let vault_arc = Arc::clone(&state.vault);
     let cur = Zeroizing::new(current_password);
+    let totp = totp_code.map(Zeroizing::new);
     let next = Zeroizing::new(new_password);
     let action = match keyfile_mode.as_str() {
         "remove" => KeyfileChangeAction::Remove,
@@ -383,9 +501,13 @@ pub fn change_master_password(
         }
         _ => KeyfileChangeAction::KeepExisting,
     };
-    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.change_master_password(cur, next, action)
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.change_master_password(cur, totp.as_deref().map(|s| s.as_str()), next, action)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Master password change failed: {}", e))?
 }
 
 // --- Vault Items & Folders ---
@@ -481,48 +603,106 @@ pub fn generate_diceware_passphrase(
 }
 
 #[tauri::command]
+pub fn generate_offline_username(opts: UsernameGenOptions) -> Result<GeneratedSecret, String> {
+    generate_username(&opts).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn upgrade_login_urls_to_https(
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<VaultItem, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.upgrade_login_urls_to_https(&item_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn merge_duplicate_logins(
+    state: State<'_, AppState>,
+    keep_id: String,
+    duplicate_ids: Vec<String>,
+) -> Result<VaultItem, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.merge_duplicate_logins(&keep_id, &duplicate_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn run_health_audit(state: State<'_, AppState>) -> Result<VaultHealthReport, String> {
     let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
     let items = mgr
         .get_items_for_internal_audit()
         .map_err(|e| e.to_string())?;
-    Ok(run_vault_health_audit(&items))
+    let cleared = mgr.get_cleared_reprompt_ids().map_err(|e| e.to_string())?;
+    Ok(run_vault_health_audit_with_clearance(
+        &items,
+        &cleared,
+        Utc::now(),
+    ))
 }
 
 // --- Settings, Clipboard, Native File Pickers, Import/Export ---
 
 #[tauri::command]
-pub fn update_settings(
+pub async fn update_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: VaultSettings,
     master_password: Option<String>,
+    totp_code: Option<String>,
 ) -> Result<VaultSettings, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let pending_at = Arc::clone(&state.pending_autotype_window);
     let pw = master_password.map(Zeroizing::new);
-    // Validate hotkey conflict before persisting
-    if !settings.global_hotkey.trim().is_empty()
-        && !settings.auto_type_hotkey.trim().is_empty()
-        && settings
-            .global_hotkey
-            .trim()
-            .eq_ignore_ascii_case(settings.auto_type_hotkey.trim())
-    {
-        return Err(
-            "Global Search hotkey and Global Auto-Type hotkey cannot be the same".to_string(),
-        );
-    }
-    let saved = {
-        let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-        mgr.update_settings(settings, pw)
-            .map_err(|e| e.to_string())?
+    let totp = totp_code.map(Zeroizing::new);
+
+    let prev_settings = {
+        let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.get_settings().map_err(|e| e.to_string())?
     };
+
+    // Validate & register hotkeys BEFORE persisting so invalid/conflicting hotkeys never reach disk
+    let hotkeys_changed = prev_settings.global_hotkey != settings.global_hotkey
+        || prev_settings.auto_type_hotkey != settings.auto_type_hotkey;
+    if hotkeys_changed {
+        register_global_hotkeys(
+            &app,
+            &settings.global_hotkey,
+            &settings.auto_type_hotkey,
+            Arc::clone(&pending_at),
+        )?;
+    }
+
+    let settings_for_save = settings.clone();
+    let save_res = tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.update_settings_with_totp(
+            settings_for_save,
+            pw,
+            totp.as_deref().map(|s| s.as_str()),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Settings update failed: {}", e))?;
+
+    let saved = match save_res {
+        Ok(s) => s,
+        Err(e) => {
+            if hotkeys_changed {
+                let _ = register_global_hotkeys(
+                    &app,
+                    &prev_settings.global_hotkey,
+                    &prev_settings.auto_type_hotkey,
+                    pending_at,
+                );
+            }
+            return Err(e);
+        }
+    };
+
     apply_window_screen_shield(&app, saved.screen_shield_enabled)?;
-    register_global_hotkeys(
-        &app,
-        &saved.global_hotkey,
-        &saved.auto_type_hotkey,
-        Arc::clone(&state.pending_autotype_window),
-    )?;
     Ok(saved)
 }
 
@@ -542,9 +722,7 @@ pub fn copy_secret(state: State<'_, AppState>, secret: String) -> Result<u64, St
 pub fn minimize_to_tray(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let should_lock = {
         let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-        mgr.get_settings()
-            .map(|s| s.lock_on_minimize_to_tray)
-            .unwrap_or(false)
+        mgr.should_lock_on_minimize_to_tray()
     };
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
@@ -562,7 +740,7 @@ pub async fn pick_open_file(
     filter_name: Option<String>,
     extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let mut builder = app.dialog().file().set_title(&title);
     if let (Some(name), Some(exts)) = (filter_name, extensions) {
         let ext_refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
@@ -572,7 +750,7 @@ pub async fn pick_open_file(
         let res = file_path.map(|fp| fp.to_string());
         let _ = tx.send(res);
     });
-    rx.recv().map_err(|_| "File dialog cancelled".to_string())
+    rx.await.map_err(|_| "File dialog cancelled".to_string())
 }
 
 #[tauri::command]
@@ -583,7 +761,7 @@ pub async fn pick_save_file(
     filter_name: Option<String>,
     extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let mut builder = app
         .dialog()
         .file()
@@ -597,7 +775,7 @@ pub async fn pick_save_file(
         let res = file_path.map(|fp| fp.to_string());
         let _ = tx.send(res);
     });
-    rx.recv().map_err(|_| "File dialog cancelled".to_string())
+    rx.await.map_err(|_| "File dialog cancelled".to_string())
 }
 
 #[tauri::command]
@@ -612,51 +790,107 @@ pub fn preview_generic_csv_import(
 }
 
 #[tauri::command]
-pub fn import_from_file(
+pub async fn import_from_file(
     state: State<'_, AppState>,
-    format: String, // "bitwarden_json" | "bitwarden_csv" | "keepass_csv"
+    format: String, // "bitwarden_json" | "bitwarden_csv" | "keepass_csv" | "ironvault_protected_json"
     file_path: String,
     shred_source_csv: Option<bool>,
+    import_password: Option<String>,
 ) -> Result<GenericImportResult, String> {
+    let vault_arc = Arc::clone(&state.vault);
     let shred = shred_source_csv.unwrap_or(false);
-    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.import_from_file_with_shred(&format, &PathBuf::from(file_path), shred)
-        .map_err(|e| e.to_string())
+    let import_pw = import_password.map(Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(&file_path);
+        if format == "ironvault_protected_json" {
+            {
+                let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+                if !mgr.is_unlocked() {
+                    return Err("Vault is locked".to_string());
+                }
+            }
+            let pw = import_pw
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Enter the password used to encrypt this JSON export".to_string())?;
+            let raw = Zeroizing::new(fs::read_to_string(&path).map_err(|e| e.to_string())?);
+            let parsed = parse_password_protected_json(&raw, pw).map_err(|e| e.to_string())?;
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let imported_count = mgr
+                .import_items_and_folders(parsed.folders, parsed.items)
+                .map_err(|e| e.to_string())?;
+            let source_filename = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("export.json")
+                .to_string();
+            return Ok(GenericImportResult {
+                imported_count,
+                source_filename,
+                source_path: file_path,
+                shred_requested: false,
+                csv_deleted: false,
+                delete_error: None,
+            });
+        }
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.import_from_file_with_shred(&format, &path, shred)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Import task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn export_vault_backup(
+pub async fn export_vault_backup(
     state: State<'_, AppState>,
     master_password: String,
     totp_code: Option<String>,
     dest_path: String,
 ) -> Result<(), String> {
+    let vault_arc = Arc::clone(&state.vault);
     let pw = Zeroizing::new(master_password);
     let totp = totp_code.map(Zeroizing::new);
-    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.verify_sensitive_action_with_totp(&pw, totp.as_deref().map(|s| s.as_str()))
-        .map_err(|e| e.to_string())?;
-    let src = mgr.vault_path.clone();
-    export_encrypted_vault_backup(&src, &PathBuf::from(dest_path)).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = {
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.verify_sensitive_action_with_totp(&pw, totp.as_deref().map(|s| s.as_str()))
+                .map_err(|e| e.to_string())?;
+            mgr.vault_path.clone()
+        };
+        export_encrypted_vault_backup(&src, &PathBuf::from(dest_path)).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Export task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn export_protected_json(
+pub async fn export_protected_json(
     state: State<'_, AppState>,
     master_password: String,
     totp_code: Option<String>,
     export_password: String,
     dest_path: String,
 ) -> Result<(), String> {
+    // Validate export passphrase BEFORE consuming a single-use TOTP code!
+    if export_password.chars().count() < 12 {
+        return Err("Export password must be at least 12 characters".to_string());
+    }
+    let vault_arc = Arc::clone(&state.vault);
     let pw = Zeroizing::new(master_password);
     let totp = totp_code.map(Zeroizing::new);
     let exp_pw = Zeroizing::new(export_password);
-    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.verify_sensitive_action_with_totp(&pw, totp.as_deref().map(|s| s.as_str()))
-        .map_err(|e| e.to_string())?;
-    let payload = mgr.get_payload_ref().map_err(|e| e.to_string())?;
-    export_password_protected_json(payload, exp_pw, &PathBuf::from(dest_path))
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let payload_clone = {
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.verify_sensitive_action_with_totp(&pw, totp.as_deref().map(|s| s.as_str()))
+                .map_err(|e| e.to_string())?;
+            mgr.get_payload_ref().map_err(|e| e.to_string())?.clone()
+        };
+        export_password_protected_json(&payload_clone, exp_pw, &PathBuf::from(dest_path))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Protected JSON export failed: {}", e))?
 }
 
 // --- Encrypted Photos & Videos Vault Commands ---
@@ -671,7 +905,7 @@ pub struct MediaImportSummary {
 
 #[tauri::command]
 pub async fn pick_open_media_files(app: AppHandle) -> Result<Vec<String>, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
         .set_title("Import Photos & Videos into IronVault")
@@ -692,7 +926,7 @@ pub async fn pick_open_media_files(app: AppHandle) -> Result<Vec<String>, String
                 .collect();
             let _ = tx.send(res);
         });
-    rx.recv().map_err(|_| "File dialog cancelled".to_string())
+    rx.await.map_err(|_| "File dialog cancelled".to_string())
 }
 
 #[tauri::command]
@@ -745,10 +979,10 @@ pub async fn import_media_files(
                 }
             };
 
-            // Lock briefly to verify unlocked session & clone VaultKey + media_dir
-            let (media_dir, vault_key) = {
+            // Lock briefly to verify unlocked session & clone VaultKey + media_dir + session token
+            let (media_dir, vault_key, session_token) = {
                 let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-                match mgr.media_crypto_context() {
+                match mgr.media_crypto_context_with_session() {
                     Ok(ctx) => ctx,
                     Err(e) => return Err(e.to_string()),
                 }
@@ -798,10 +1032,10 @@ pub async fn import_media_files(
                 deleted_at: None,
             };
 
-            // Re-lock and persist encrypted metadata into personal.vault
+            // Re-lock and persist encrypted metadata ONLY if exact same unlocked session is still active!
             let save_res = {
                 let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-                mgr.add_media_item_metadata(item)
+                mgr.add_media_item_metadata_for_session(item, &session_token)
             };
 
             match save_res {
@@ -819,9 +1053,16 @@ pub async fn import_media_files(
                     summary.imported.push(saved_item);
                 }
                 Err(e) => {
-                    // Clean up orphan encrypted blob if vault locked or persist failed
+                    // Clean up orphan encrypted blob if vault locked, switched, or persist failed
                     delete_media_blobs(&media_dir, &media_id);
+                    let abort_batch = matches!(
+                        e,
+                        crate::auth::AuthError::Locked | crate::auth::AuthError::SessionChanged
+                    );
                     summary.failed.push(format!("{}: {}", file_name, e));
+                    if abort_batch {
+                        break;
+                    }
                 }
             }
         }
@@ -852,9 +1093,11 @@ pub async fn save_media_thumbnail(
 ) -> Result<MediaItem, String> {
     let vault_arc = Arc::clone(&state.vault);
     tauri::async_runtime::spawn_blocking(move || {
-        let (media_dir, vault_key) = {
+        // Verify media item exists in current session BEFORE writing .ivthumb
+        let (media_dir, vault_key, session_token) = {
             let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.media_crypto_context().map_err(|e| e.to_string())?
+            mgr.media_crypto_context_for_item(&id)
+                .map_err(|e| e.to_string())?
         };
         encrypt_bytes_to_variant(
             &jpeg_bytes,
@@ -865,9 +1108,24 @@ pub async fn save_media_thumbnail(
         )
         .map_err(|e| e.to_string())?;
 
-        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-        mgr.mark_media_thumbnail_saved(&id, width, height, duration_ms)
-            .map_err(|e| e.to_string())
+        let commit_res = {
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.mark_media_thumbnail_saved_for_session(
+                &id,
+                width,
+                height,
+                duration_ms,
+                &session_token,
+            )
+        };
+        match commit_res {
+            Ok(item) => Ok(item),
+            Err(e) => {
+                // Clean up orphaned .ivthumb if session changed, item deleted, or persist failed
+                delete_media_variant(&media_dir, &id, MediaVariant::Thumb);
+                Err(e.to_string())
+            }
+        }
     })
     .await
     .map_err(|e| format!("Thumbnail task failed: {}", e))?
@@ -938,14 +1196,15 @@ pub async fn export_media_item(
     .map_err(|e| format!("Export task failed: {}", e))?
 }
 
-// --- Feature 1: Windows Hello Unlock Commands ---
+// --- Feature 1: Windows Hello Unlock Commands (NEVER hold VaultManager mutex across WinRT OS dialogs!) ---
 
 #[tauri::command]
 pub async fn get_windows_hello_status(state: State<'_, AppState>) -> Result<HelloStatusDto, String> {
     let vault_arc = Arc::clone(&state.vault);
     tauri::async_runtime::spawn_blocking(move || {
+        let avail = check_windows_hello_availability();
         let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-        mgr.get_hello_status()
+        mgr.get_hello_status_with_avail(avail)
     })
     .await
     .map_err(|e| format!("Windows Hello check failed: {}", e))
@@ -953,6 +1212,7 @@ pub async fn get_windows_hello_status(state: State<'_, AppState>) -> Result<Hell
 
 #[tauri::command]
 pub async fn enable_windows_hello(
+    app: AppHandle,
     state: State<'_, AppState>,
     master_password: String,
     totp_code: Option<String>,
@@ -961,9 +1221,30 @@ pub async fn enable_windows_hello(
     let vault_arc = Arc::clone(&state.vault);
     let pw = Zeroizing::new(master_password);
     let totp = totp_code.map(Zeroizing::new);
+    let hwnd_raw = main_window_hwnd_raw(&app);
+
     tauri::async_runtime::spawn_blocking(move || {
+        // Phase 1: verify Master Password + 2FA under mutex and capture session token
+        let session_token = {
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.verify_enable_windows_hello_prereqs(pw, totp.as_deref().map(|s| s.as_str()))
+                .map_err(|e| e.to_string())?
+        };
+
+        // Phase 2: WinRT availability + foreground-anchored OS prompt WITHOUT holding state.vault!
+        let avail = check_windows_hello_availability();
+        if !avail.available {
+            return Err(HelloError::Unavailable(avail.message).to_string());
+        }
+        request_windows_hello_verification_for_window(
+            hwnd_raw,
+            "Verify your identity to enable Windows Hello for IronVault",
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Phase 3: re-acquire mutex, verify session unchanged, persist hello blob & vault
         let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-        mgr.enable_windows_hello(pw, totp.as_deref().map(|s| s.as_str()), require_master_on_launch)
+        mgr.finalize_enable_windows_hello(&session_token, require_master_on_launch, avail)
             .map_err(|e| e.to_string())
     })
     .await
@@ -971,9 +1252,16 @@ pub async fn enable_windows_hello(
 }
 
 #[tauri::command]
-pub fn disable_windows_hello(state: State<'_, AppState>) -> Result<HelloStatusDto, String> {
-    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-    mgr.disable_windows_hello().map_err(|e| e.to_string())
+pub async fn disable_windows_hello(state: State<'_, AppState>) -> Result<HelloStatusDto, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let avail = check_windows_hello_availability();
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.disable_windows_hello_with_avail(avail)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Windows Hello disable failed: {}", e))?
 }
 
 #[tauri::command]
@@ -983,9 +1271,29 @@ pub async fn unlock_with_windows_hello(
 ) -> Result<UnlockStepResult, String> {
     let vault_arc = Arc::clone(&state.vault);
     let pending_at = Arc::clone(&state.pending_autotype_window);
+    let hwnd_raw = main_window_hwnd_raw(&app);
+
     let (res, settings) = tauri::async_runtime::spawn_blocking(move || {
+        // Phase 1: check rate limiter & hello.bin pre-conditions under mutex
+        let expected_vp = {
+            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.prepare_windows_hello_unlock()
+                .map_err(|e| e.to_string())?
+        };
+
+        // Phase 2: WinRT availability + foreground-anchored prompt WITHOUT holding state.vault!
+        let avail = check_windows_hello_availability();
+        if !avail.available {
+            return Err(HelloError::Unavailable(avail.message).to_string());
+        }
+        request_windows_hello_verification_for_window(hwnd_raw, "Unlock IronVault")
+            .map_err(|e| e.to_string())?;
+
+        // Phase 3: re-acquire mutex, verify vault path unchanged, unwrap DPAPI blob & complete unlock
         let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-        let res = mgr.unlock_with_windows_hello().map_err(|e| e.to_string())?;
+        let res = mgr
+            .complete_windows_hello_unlock(&expected_vp)
+            .map_err(|e| e.to_string())?;
         let settings = mgr.get_settings().ok();
         Ok::<_, String>((res, settings))
     })
@@ -1051,9 +1359,9 @@ pub async fn add_item_attachment(
 ) -> Result<VaultItem, String> {
     let vault_arc = Arc::clone(&state.vault);
     tauri::async_runtime::spawn_blocking(move || {
-        let (att_dir, vault_key) = {
-            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.attachment_crypto_context(&item_id)
+        let (att_dir, vault_key, session_token, upload_token) = {
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.begin_attachment_upload(&item_id)
                 .map_err(|e| e.to_string())?
         };
 
@@ -1068,7 +1376,7 @@ pub async fn add_item_attachment(
         let att_id = meta.id.clone();
         let save_res = {
             let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.add_attachment_metadata(&item_id, meta)
+            mgr.commit_attachment_upload(&item_id, meta, &session_token, &upload_token)
         };
         match save_res {
             Ok(updated) => Ok(updated),
@@ -1197,6 +1505,13 @@ pub fn clear_pending_autotype(state: State<'_, AppState>) {
     *p = None;
 }
 
+struct FlagResetGuard(Arc<AtomicBool>);
+impl Drop for FlagResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 pub async fn execute_auto_type(
     app: AppHandle,
@@ -1211,27 +1526,42 @@ pub async fn execute_auto_type(
             .map_err(|e| e.to_string())?
     };
 
-    let hwnd = target_hwnd
-        .or_else(|| {
-            state
-                .pending_autotype_window
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .map(|w| w.hwnd)
-        })
-        .or_else(|| {
-            state
-                .last_external_window
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .map(|w| w.hwnd)
-        })
-        .ok_or_else(|| {
-            "No previous external window detected. Focus the target app/browser first, or press the Global Auto-Type hotkey.".to_string()
-        })?;
+    let pending_win = state
+        .pending_autotype_window
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let last_ext_win = state
+        .last_external_window
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
 
+    let (hwnd, target_title) = if let Some(h) = target_hwnd {
+        let title = pending_win
+            .as_ref()
+            .filter(|w| w.hwnd == h)
+            .or_else(|| last_ext_win.as_ref().filter(|w| w.hwnd == h))
+            .map(|w| w.title.clone())
+            .unwrap_or_default();
+        (h, title)
+    } else if let Some(w) = pending_win {
+        (w.hwnd, w.title)
+    } else if let Some(w) = last_ext_win {
+        (w.hwnd, w.title)
+    } else {
+        return Err("No previous external window detected. Focus the target app/browser first, or press the Global Auto-Type hotkey.".to_string());
+    };
+
+    // Evaluate per-window auto_type_rules when sequence_override is None, and validate BEFORE clearing pending_autotype_window!
+    let effective_seq = sequence_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| resolve_autotype_sequence_for_window(&login, &target_title));
+    let tokens = parse_autotype_sequence(&effective_seq).map_err(|e| e.to_string())?;
+    let actions = resolve_autotype_actions(&tokens, &login).map_err(|e| e.to_string())?;
+    let obfuscate = login.auto_type_obfuscate;
+
+    // Sequence & TOTP validated -> now clear pending_autotype_window
     {
         let mut p = state
             .pending_autotype_window
@@ -1240,24 +1570,13 @@ pub async fn execute_auto_type(
         *p = None;
     }
 
-    let seq_str = sequence_override
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            login
-                .auto_type_sequence
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-        })
-        .unwrap_or(DEFAULT_AUTOTYPE_SEQUENCE);
-    let tokens = parse_autotype_sequence(seq_str).map_err(|e| e.to_string())?;
-    let actions = resolve_autotype_actions(&tokens, &login).map_err(|e| e.to_string())?;
-    let obfuscate = login.auto_type_obfuscate;
+    // Mark Auto-Type in-flight so lock_on_minimize_to_tray cannot lock & wipe clipboard mid-paste
+    state.autotype_in_flight.store(true, Ordering::SeqCst);
+    let _in_flight_guard = FlagResetGuard(Arc::clone(&state.autotype_in_flight));
 
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.minimize();
-    }
-
+    // Do NOT minimize IronVault before SetForegroundWindow(target) — keeping foreground ownership
+    // allows SetForegroundWindow(target) to reliably surface the target window over IronVault!
+    let _ = app;
     tauri::async_runtime::spawn_blocking(move || {
         focus_and_inject_autotype(hwnd, &actions, delay_ms, obfuscate).map_err(|e| e.to_string())
     })
@@ -1276,12 +1595,19 @@ pub async fn create_full_backup(
     backup_passphrase: Option<String>,
     dest_path: String,
 ) -> Result<BackupCreateSummary, String> {
-    let vault_arc = Arc::clone(&state.vault);
-    let mp = Zeroizing::new(master_password);
-    let totp = totp_code.map(Zeroizing::new);
     let custom_bp = backup_passphrase
         .filter(|s| !s.is_empty())
         .map(Zeroizing::new);
+    // Validate custom passphrase length BEFORE consuming a single-use 2FA TOTP step!
+    if let Some(ref bp) = custom_bp {
+        if bp.chars().count() < 12 {
+            return Err("Backup passphrase must be at least 12 characters".to_string());
+        }
+    }
+
+    let vault_arc = Arc::clone(&state.vault);
+    let mp = Zeroizing::new(master_password);
+    let totp = totp_code.map(Zeroizing::new);
 
     let summary = tauri::async_runtime::spawn_blocking(move || {
         let vault_path = {
@@ -1329,22 +1655,54 @@ pub async fn restore_full_backup(
     state: State<'_, AppState>,
     backup_path: String,
     backup_passphrase: String,
+    master_password: Option<String>,
+    totp_code: Option<String>,
 ) -> Result<BackupRestoreSummary, String> {
     let vault_arc = Arc::clone(&state.vault);
+    let restore_lock = Arc::clone(&state.backup_restore_lock);
     let bp = Zeroizing::new(backup_passphrase);
-    let app_for_emit = app.clone();
+    let mp = master_password.map(Zeroizing::new);
+    let totp = totp_code.map(Zeroizing::new);
+    let app_for_task = app.clone();
 
     let summary = tauri::async_runtime::spawn_blocking(move || {
+        let _restore_guard = restore_lock.lock().unwrap_or_else(|e| e.into_inner());
         let live_vault_path = {
-            let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.vault_path.clone()
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let live_path = mgr.vault_path.clone();
+            // If an existing live vault is present, require unlocked session + Master Password (+ 2FA)
+            // so a locked vault can never be overwritten without authentication!
+            if live_path.exists() {
+                if !mgr.is_unlocked() {
+                    return Err(
+                        "Unlock the current vault before overwriting it with a backup restore"
+                            .to_string(),
+                    );
+                }
+                let mp_val = mp.as_ref().ok_or_else(|| {
+                    "Current Master Password is required to authorize overwriting the live vault"
+                        .to_string()
+                })?;
+                mgr.verify_sensitive_action_with_totp(mp_val, totp.as_deref().map(|s| s.as_str()))
+                    .map_err(|e| e.to_string())?;
+            }
+            live_path
         };
+
+        // Lock vault & reset fresh-launch flag BEFORE swapping disk files so no concurrent writes
+        // or ivmedia streams can race with the swap and fresh Master Password is required afterward!
+        lock_vault_and_notify(&app_for_task, &vault_arc, "backup_restored");
+        {
+            let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.reset_launch_master_flag();
+        }
+
         verify_and_restore_backup_bundle_with_progress(
             &PathBuf::from(backup_path),
             bp,
             &live_vault_path,
             |phase, percent, detail| {
-                let _ = app_for_emit.emit(
+                let _ = app_for_task.emit(
                     "backup-progress",
                     ProgressEventDto {
                         phase: phase.to_string(),
@@ -1359,7 +1717,6 @@ pub async fn restore_full_backup(
     .await
     .map_err(|e| format!("Restore task failed: {}", e))??;
 
-    lock_vault_and_notify(&app, &state.vault, "backup_restored");
     Ok(summary)
 }
 
@@ -1382,13 +1739,20 @@ pub async fn check_offline_hibp(
     state: State<'_, AppState>,
     hibp_path: String,
 ) -> Result<OfflineHibpReport, String> {
-    let items = {
+    let (items, cleared) = {
         let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
-        mgr.get_items_for_internal_audit()
-            .map_err(|e| e.to_string())?
+        let items = mgr
+            .get_items_for_internal_audit()
+            .map_err(|e| e.to_string())?;
+        let cleared = mgr.get_cleared_reprompt_ids().map_err(|e| e.to_string())?;
+        (items, cleared)
     };
     tauri::async_runtime::spawn_blocking(move || {
-        check_passwords_against_offline_hibp_file(&items, &PathBuf::from(hibp_path))
+        check_passwords_against_offline_hibp_file_with_clearance(
+            &items,
+            &cleared,
+            &PathBuf::from(hibp_path),
+        )
     })
     .await
     .map_err(|e| format!("Offline HIBP scan failed: {}", e))?
@@ -1399,8 +1763,30 @@ pub fn preview_chrome_edge_csv(
     state: State<'_, AppState>,
     file_path: String,
 ) -> Result<ChromeCsvPreview, String> {
-    let raw = Zeroizing::new(fs::read_to_string(&file_path).map_err(|e| e.to_string())?);
+    // Check unlocked state BEFORE touching arbitrary filesystem paths!
     let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    if !mgr.is_unlocked() {
+        return Err("Vault is locked".to_string());
+    }
+    let file = File::open(&file_path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Selected path is not a regular file".to_string());
+    }
+    if meta.len() > MAX_CSV_PREVIEW_BYTES {
+        return Err("CSV file is too large (max 32 MB)".to_string());
+    }
+    let mut buf = Zeroizing::new(Vec::new());
+    file.take(MAX_CSV_PREVIEW_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_CSV_PREVIEW_BYTES {
+        return Err("CSV file is too large (max 32 MB)".to_string());
+    }
+    let raw = Zeroizing::new(
+        String::from_utf8(std::mem::take(&mut *buf))
+            .map_err(|_| "CSV file is not valid UTF-8".to_string())?,
+    );
     mgr.preview_chrome_csv(&raw).map_err(|e| e.to_string())
 }
 
@@ -1432,6 +1818,24 @@ pub fn retry_shred_csv(state: State<'_, AppState>, file_path: String) -> Result<
 
 // --- Offline QR Code Screenshot / Screen / Clipboard Scanning for 2FA TOTP ---
 
+struct ScreenScanRestoreGuard {
+    app: AppHandle,
+    was_visible: bool,
+    busy_flag: Arc<AtomicBool>,
+}
+
+impl Drop for ScreenScanRestoreGuard {
+    fn drop(&mut self) {
+        if self.was_visible {
+            if let Some(window) = self.app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        self.busy_flag.store(false, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 pub async fn scan_totp_qr_screen(
     app: AppHandle,
@@ -1444,12 +1848,27 @@ pub async fn scan_totp_qr_screen(
         }
     }
 
+    if state
+        .qr_screen_scan_busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("A QR screen scan is already in progress".to_string());
+    }
+
     // Temporarily hide IronVault (without minimizing, so lock-on-minimize is never tripped)
     // so a QR code directly behind our window is cleanly visible to screen capture.
+    // RAII guard guarantees the window is ALWAYS restored even on JoinError or panic.
     let was_visible = app
         .get_webview_window("main")
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
+    let _restore_guard = ScreenScanRestoreGuard {
+        app: app.clone(),
+        was_visible,
+        busy_flag: Arc::clone(&state.qr_screen_scan_busy),
+    };
+
     if was_visible {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.hide();
@@ -1464,13 +1883,6 @@ pub async fn scan_totp_qr_screen(
     })
     .await
     .map_err(|e| format!("QR screen scan failed: {}", e))?;
-
-    if was_visible {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
-    }
 
     scan_res.map_err(|e| e.to_string())
 }
@@ -1584,4 +1996,76 @@ pub fn deny_browser_pair(
 ) -> Result<(), String> {
     let mut bridge = state.browser_bridge.lock().unwrap_or_else(|e| e.into_inner());
     bridge.deny_pair(&pending_id)
+}
+
+// --- PIN Quick-Unlock Commands ---
+
+#[tauri::command]
+pub fn get_pin_status(state: State<'_, AppState>) -> PinStatusDto {
+    let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.get_pin_status()
+}
+
+#[tauri::command]
+pub async fn enable_pin_unlock(
+    state: State<'_, AppState>,
+    master_password: String,
+    totp_code: Option<String>,
+    pin: String,
+    require_master_on_launch: bool,
+    max_attempts: Option<u32>,
+) -> Result<PinStatusDto, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let pw = Zeroizing::new(master_password);
+    let pin_z = Zeroizing::new(pin);
+    let totp = totp_code.map(Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        mgr.enable_pin_unlock(
+            pw,
+            totp.as_deref().map(|s| s.as_str()),
+            pin_z,
+            require_master_on_launch,
+            max_attempts.unwrap_or(5),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Enable PIN unlock failed: {}", e))?
+}
+
+#[tauri::command]
+pub fn disable_pin_unlock(state: State<'_, AppState>) -> Result<PinStatusDto, String> {
+    let mut mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.disable_pin_unlock().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn unlock_with_pin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pin: String,
+) -> Result<UnlockStepResult, String> {
+    let vault_arc = Arc::clone(&state.vault);
+    let pending_at = Arc::clone(&state.pending_autotype_window);
+    let pin_z = Zeroizing::new(pin);
+    let (res, settings_opt) = tauri::async_runtime::spawn_blocking(move || {
+        let mut mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let res = mgr.unlock_with_pin(pin_z).map_err(|e| e.to_string())?;
+        let s = mgr.get_settings().ok();
+        Ok::<_, String>((res, s))
+    })
+    .await
+    .map_err(|e| format!("PIN unlock failed: {}", e))??;
+
+    if let Some(settings) = settings_opt {
+        let _ = apply_window_screen_shield(&app, settings.screen_shield_enabled);
+        let _ = register_global_hotkeys(
+            &app,
+            &settings.global_hotkey,
+            &settings.auto_type_hotkey,
+            pending_at,
+        );
+    }
+    Ok(res)
 }

@@ -4,6 +4,7 @@ node_modules/
 # Build outputs
 dist/
 dist-ssr/
+*.tsbuildinfo
 src-tauri/target/
 src-tauri/gen/schemas/
 
@@ -28,6 +29,9 @@ pnpm-debug.log*
 *.ivatt
 *.ivbackup
 hello.bin
+*.hello.bin
+pin.bin
+*.pin.bin
 media/
 attachments/
 pre-restore-backup/

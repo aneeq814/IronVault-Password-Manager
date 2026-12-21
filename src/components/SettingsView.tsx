@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
@@ -11,10 +11,10 @@ import {
   Fingerprint,
   Globe,
   HardDrive,
+  Hash,
   Keyboard,
   KeyRound,
   Link2,
-  Printer,
   RefreshCw,
   RotateCcw,
   Settings,
@@ -32,18 +32,19 @@ import type {
   ChromeCsvPreview,
   DuplicateMode,
   HelloStatusDto,
+  PinStatusDto,
   ProgressEventDto,
   TotpSetupInitDto,
   VaultSettings,
   VaultStatusDto,
 } from "../types";
-import { ColorizedSecret } from "./ColorizedSecret";
 
 interface SettingsViewProps {
   status: VaultStatusDto;
   onRefreshAll: () => Promise<void>;
   onCopy: (secret: string, label: string) => Promise<void>;
   onToast: (msg: string, tone?: "info" | "error") => void;
+  onShowRecoveryCodes: (codes: string[], title: string) => void;
 }
 
 export function SettingsView({
@@ -51,6 +52,7 @@ export function SettingsView({
   onRefreshAll,
   onCopy,
   onToast,
+  onShowRecoveryCodes,
 }: SettingsViewProps) {
   const settings: VaultSettings = status.settings ?? {
     idle_timeout_secs: 180,
@@ -77,6 +79,8 @@ export function SettingsView({
   const [backupProgress, setBackupProgress] = useState<ProgressEventDto | null>(null);
   const [shieldModalOpen, setShieldModalOpen] = useState(false);
   const [shieldReauthPw, setShieldReauthPw] = useState("");
+  const [shieldTotpCode, setShieldTotpCode] = useState("");
+  const [shieldBusy, setShieldBusy] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
   // Feature 1: Windows Hello Unlock state
@@ -85,9 +89,29 @@ export function SettingsView({
     settings.windows_hello_require_master_on_launch,
   );
   const [helloEnableOpen, setHelloEnableOpen] = useState(false);
+  const [helloModalRequireLaunch, setHelloModalRequireLaunch] = useState(
+    settings.windows_hello_require_master_on_launch,
+  );
   const [helloMasterPw, setHelloMasterPw] = useState("");
   const [helloTotpCode, setHelloTotpCode] = useState("");
   const [helloBusy, setHelloBusy] = useState(false);
+  // Re-auth modal when weakening windows_hello_require_master_on_launch from true -> false
+  const [helloPolicyModalOpen, setHelloPolicyModalOpen] = useState(false);
+  const [helloPolicyPw, setHelloPolicyPw] = useState("");
+  const [helloPolicyTotp, setHelloPolicyTotp] = useState("");
+  const [helloPolicyBusy, setHelloPolicyBusy] = useState(false);
+
+  // PIN Quick-Unlock (With Strict Auto-Wipe Limit) state
+  const [pinStatus, setPinStatus] = useState<PinStatusDto | null>(null);
+  const [pinEnableOpen, setPinEnableOpen] = useState(false);
+  const [pinMasterPw, setPinMasterPw] = useState("");
+  const [pinTotpCode, setPinTotpCode] = useState("");
+  const [pinValue, setPinValue] = useState("");
+  const [pinConfirm, setPinConfirm] = useState("");
+  const [pinRequireLaunch, setPinRequireLaunch] = useState(true);
+  const [pinMaxAttempts, setPinMaxAttempts] = useState(5);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
 
   // Offline Browser Extension Integration state
   const [browserEnabled, setBrowserEnabled] = useState(
@@ -99,7 +123,7 @@ export function SettingsView({
   const [browserBusy, setBrowserBusy] = useState(false);
 
   // Feature 5: Full .ivbackup Bundle + Restore state
-  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [backupDestPath, setBackupDestPath] = useState<string | null>(null);
   const [backupMasterPw, setBackupMasterPw] = useState("");
   const [backupTotpCode, setBackupTotpCode] = useState("");
   const [backupUseSeparatePw, setBackupUseSeparatePw] = useState(false);
@@ -108,7 +132,15 @@ export function SettingsView({
 
   const [restoreModalPath, setRestoreModalPath] = useState<string | null>(null);
   const [restorePassphrase, setRestorePassphrase] = useState("");
+  const [restoreMasterPw, setRestoreMasterPw] = useState("");
+  const [restoreTotpCode, setRestoreTotpCode] = useState("");
   const [restoreBusy, setRestoreBusy] = useState(false);
+
+  // Import Password-Protected IronVault JSON state
+  const [protectedJsonModalPath, setProtectedJsonModalPath] = useState<string | null>(null);
+  const [protectedJsonPw, setProtectedJsonPw] = useState("");
+  const [protectedJsonBusy, setProtectedJsonBusy] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
 
   // Feature 5B: Chrome / Edge CSV Preview Modal state
   const [chromeCsvPath, setChromeCsvPath] = useState<string | null>(null);
@@ -154,16 +186,39 @@ export function SettingsView({
 
   useEffect(() => {
     void api
+      .getPinStatus()
+      .then((p) => {
+        setPinStatus(p);
+        setPinRequireLaunch(p.require_master_on_launch);
+        if (p.max_attempts >= 3 && p.max_attempts <= 10) {
+          setPinMaxAttempts(p.max_attempts);
+        }
+      })
+      .catch(() => setPinStatus(null));
+  }, [status.vault_path]);
+
+  useEffect(() => {
+    void api
       .getBrowserHostStatus()
       .then((h) => {
         setBrowserHostStatus(h);
         setExtraExtIdInput(h.extra_chromium_ids.join(", "));
       })
       .catch(() => setBrowserHostStatus(null));
-    void api
-      .getPairedBrowserClients()
-      .then(setPairedClients)
-      .catch(() => setPairedClients([]));
+  }, [status.vault_path]);
+
+  useEffect(() => {
+    const refreshPaired = () => {
+      void api
+        .getPairedBrowserClients()
+        .then(setPairedClients)
+        .catch(() => setPairedClients([]));
+    };
+    refreshPaired();
+    const unlistenPromise = listen("vault-updated", refreshPaired);
+    return () => {
+      void unlistenPromise.then((fn) => fn());
+    };
   }, [status.vault_path, status.settings?.browser_integration_enabled]);
 
   useEffect(() => {
@@ -182,19 +237,32 @@ export function SettingsView({
   const [totpVerifyCode, setTotpVerifyCode] = useState("");
   const [totpError, setTotpError] = useState<string | null>(null);
   const [totpBusy, setTotpBusy] = useState(false);
-  const [recoveryModalCodes, setRecoveryModalCodes] = useState<string[] | null>(null);
-  const [recoveryConfirmed, setRecoveryConfirmed] = useState(false);
+
+  const totpStepRef = useRef(totpStep);
+  useEffect(() => {
+    totpStepRef.current = totpStep;
+  }, [totpStep]);
+
+  // Cancel any abandoned pending TOTP enrollment if the user leaves Settings
+  useEffect(() => {
+    return () => {
+      if (totpStepRef.current === "scan") {
+        void api.cancelTotpSetup().catch(() => {});
+      }
+    };
+  }, []);
 
   // Master Password & Keyfile Rotation
   const [curMasterPw, setCurMasterPw] = useState("");
+  const [mpTotpCode, setMpTotpCode] = useState("");
   const [newMasterPw, setNewMasterPw] = useState("");
   const [confirmNewMasterPw, setConfirmNewMasterPw] = useState("");
   const [kfMode, setKfMode] = useState<"keep" | "set" | "remove">("keep");
   const [kfPath, setKfPath] = useState("");
   const [mpBusy, setMpBusy] = useState(false);
 
-  // Export Re-Auth Modal
-  const [exportModal, setExportModal] = useState<null | "vault" | "json">(null);
+  // Export Re-Auth Modal (destination chosen BEFORE opening re-auth modal so TOTP never expires mid-browse)
+  const [exportModal, setExportModal] = useState<null | { kind: "vault" | "json"; destPath: string }>(null);
   const [exportMasterPw, setExportMasterPw] = useState("");
   const [exportTotpCode, setExportTotpCode] = useState("");
   const [exportFilePw, setExportFilePw] = useState("");
@@ -211,7 +279,12 @@ export function SettingsView({
     setHotkey(status.settings.global_hotkey);
     setAutoTypeHotkey(status.settings.auto_type_hotkey);
     setAutoTypeDelayMs(status.settings.auto_type_delay_ms);
+    setHelloRequireLaunch(status.settings.windows_hello_require_master_on_launch);
   }, [status.settings]);
+
+  const coercedDelayMs = Number.isFinite(autoTypeDelayMs)
+    ? Math.max(5, Math.min(200, Math.round(autoTypeDelayMs)))
+    : settings.auto_type_delay_ms;
 
   const hasUnsavedGeneralSettings =
     idleSecs !== settings.idle_timeout_secs ||
@@ -220,37 +293,49 @@ export function SettingsView({
     accessLogEnabled !== (settings.access_log_enabled ?? true) ||
     hotkey.trim() !== settings.global_hotkey ||
     autoTypeHotkey.trim() !== settings.auto_type_hotkey ||
-    autoTypeDelayMs !== settings.auto_type_delay_ms;
+    coercedDelayMs !== settings.auto_type_delay_ms;
 
   const persistGeneralSettings = async (
     overrides?: Partial<VaultSettings>,
     toastMsg = "Security, Auto-Type & Windows ergonomics settings saved",
+    patchPersistedOnly = false,
   ) => {
     setSavingSettings(true);
     try {
-      await api.updateSettings(
-        {
-          idle_timeout_secs: overrides?.idle_timeout_secs ?? idleSecs,
-          clipboard_clear_secs: overrides?.clipboard_clear_secs ?? clipSecs,
-          lock_on_minimize_to_tray: overrides?.lock_on_minimize_to_tray ?? lockOnTray,
-          screen_shield_enabled: settings.screen_shield_enabled,
-          global_hotkey: (overrides?.global_hotkey ?? hotkey).trim() || "Ctrl+Alt+Space",
-          auto_type_hotkey: (overrides?.auto_type_hotkey ?? autoTypeHotkey).trim() || "Ctrl+Alt+A",
-          auto_type_delay_ms: Math.max(
-            5,
-            Math.min(200, overrides?.auto_type_delay_ms ?? autoTypeDelayMs),
-          ),
-          windows_hello_enabled: settings.windows_hello_enabled,
-          windows_hello_require_master_on_launch: helloRequireLaunch,
-          access_log_enabled: overrides?.access_log_enabled ?? accessLogEnabled,
-          browser_integration_enabled:
-            overrides?.browser_integration_enabled ?? browserEnabled,
-        },
-        null,
-      );
+      const payload: VaultSettings = patchPersistedOnly
+        ? {
+            ...settings,
+            ...overrides,
+          }
+        : {
+            idle_timeout_secs: overrides?.idle_timeout_secs ?? idleSecs,
+            clipboard_clear_secs: overrides?.clipboard_clear_secs ?? clipSecs,
+            lock_on_minimize_to_tray: overrides?.lock_on_minimize_to_tray ?? lockOnTray,
+            screen_shield_enabled: settings.screen_shield_enabled,
+            global_hotkey: (overrides?.global_hotkey ?? hotkey).trim() || "Ctrl+Alt+Space",
+            auto_type_hotkey:
+              (overrides?.auto_type_hotkey ?? autoTypeHotkey).trim() || "Ctrl+Alt+A",
+            auto_type_delay_ms: Number.isFinite(overrides?.auto_type_delay_ms ?? autoTypeDelayMs)
+              ? Math.max(5, Math.min(200, Math.round(overrides?.auto_type_delay_ms ?? autoTypeDelayMs)))
+              : settings.auto_type_delay_ms,
+            windows_hello_enabled: settings.windows_hello_enabled,
+            windows_hello_require_master_on_launch: settings.windows_hello_require_master_on_launch,
+            access_log_enabled: overrides?.access_log_enabled ?? accessLogEnabled,
+            browser_integration_enabled:
+              overrides?.browser_integration_enabled ?? browserEnabled,
+          };
+      await api.updateSettings(payload, null, null);
       await onRefreshAll();
       onToast(toastMsg);
     } catch (e) {
+      // Revert optimistic toggle states to persisted settings on failure
+      if (status.settings) {
+        setIdleSecs(status.settings.idle_timeout_secs);
+        setClipSecs(status.settings.clipboard_clear_secs);
+        setLockOnTray(status.settings.lock_on_minimize_to_tray);
+        setAccessLogEnabled(status.settings.access_log_enabled ?? true);
+        setBrowserEnabled(status.settings.browser_integration_enabled ?? false);
+      }
       onToast(String(e), "error");
     } finally {
       setSavingSettings(false);
@@ -258,7 +343,7 @@ export function SettingsView({
   };
 
   const handleSaveGeneralSettings = async () => {
-    await persistGeneralSettings();
+    await persistGeneralSettings(undefined, undefined, false);
   };
 
   // --- Browser Extension Integration Handlers ---
@@ -270,6 +355,7 @@ export function SettingsView({
       enabled
         ? "Offline Browser Extension Bridge enabled (Windows Named Pipe)"
         : "Browser Extension Bridge disabled",
+      true,
     );
   };
 
@@ -322,14 +408,16 @@ export function SettingsView({
 
   const handleEnableWindowsHello = async (e: FormEvent) => {
     e.preventDefault();
+    if (helloBusy) return;
     const pw = helloMasterPw;
     const tc = helloTotpCode.trim() || null;
     setHelloMasterPw("");
     setHelloTotpCode("");
     setHelloBusy(true);
     try {
-      const next = await api.enableWindowsHello(pw, tc, helloRequireLaunch);
+      const next = await api.enableWindowsHello(pw, tc, helloModalRequireLaunch);
       setHelloStatus(next);
+      setHelloRequireLaunch(next.require_master_on_launch);
       setHelloEnableOpen(false);
       await onRefreshAll();
       onToast("Windows Hello fast-unlock enabled (DPAPI user-scoped)");
@@ -341,6 +429,7 @@ export function SettingsView({
   };
 
   const handleDisableWindowsHello = async () => {
+    if (helloBusy) return;
     setHelloBusy(true);
     try {
       const next = await api.disableWindowsHello();
@@ -355,6 +444,13 @@ export function SettingsView({
   };
 
   const handleToggleHelloLaunchRule = async (requireOnLaunch: boolean) => {
+    // Weakening launch policy (true -> false) requires Master Password (+ TOTP if active) in Rust
+    if (!requireOnLaunch && settings.windows_hello_require_master_on_launch) {
+      setHelloPolicyPw("");
+      setHelloPolicyTotp("");
+      setHelloPolicyModalOpen(true);
+      return;
+    }
     setHelloRequireLaunch(requireOnLaunch);
     try {
       await api.updateSettings(
@@ -363,37 +459,111 @@ export function SettingsView({
           windows_hello_require_master_on_launch: requireOnLaunch,
         },
         null,
+        null,
       );
       const next = await api.getWindowsHelloStatus();
       setHelloStatus(next);
       await onRefreshAll();
-      onToast(
-        requireOnLaunch
-          ? "Fresh app launches will require Master Password"
-          : "Windows Hello allowed immediately on fresh app launches",
+      onToast("Fresh app launches will require Master Password");
+    } catch (err) {
+      setHelloRequireLaunch(settings.windows_hello_require_master_on_launch);
+      onToast(String(err), "error");
+    }
+  };
+
+  const handleConfirmWeakenHelloPolicy = async (e: FormEvent) => {
+    e.preventDefault();
+    if (helloPolicyBusy || !helloPolicyPw) return;
+    const pw = helloPolicyPw;
+    const tc = helloPolicyTotp.trim() || null;
+    setHelloPolicyPw("");
+    setHelloPolicyTotp("");
+    setHelloPolicyBusy(true);
+    try {
+      await api.updateSettings(
+        {
+          ...settings,
+          windows_hello_require_master_on_launch: false,
+        },
+        pw,
+        tc,
       );
+      setHelloPolicyModalOpen(false);
+      const next = await api.getWindowsHelloStatus();
+      setHelloStatus(next);
+      setHelloRequireLaunch(false);
+      await onRefreshAll();
+      onToast("Windows Hello allowed immediately on fresh app launches");
     } catch (err) {
       onToast(String(err), "error");
+    } finally {
+      setHelloPolicyBusy(false);
+    }
+  };
+
+  // --- PIN Quick-Unlock Handlers ---
+
+  const handleEnablePinUnlock = async (e: FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    const trimmedPin = pinValue.trim();
+    const trimmedConfirm = pinConfirm.trim();
+    if (trimmedPin.length < 4 || trimmedPin.length > 32) {
+      setPinError("PIN must be between 4 and 32 non-whitespace characters.");
+      return;
+    }
+    if (trimmedPin !== trimmedConfirm) {
+      setPinError("PIN entries do not match.");
+      return;
+    }
+    const mp = pinMasterPw;
+    const tc = pinTotpCode.trim() || null;
+    const pv = trimmedPin;
+    setPinMasterPw("");
+    setPinTotpCode("");
+    setPinValue("");
+    setPinConfirm("");
+    setPinBusy(true);
+    try {
+      const next = await api.enablePinUnlock(
+        mp,
+        tc,
+        pv,
+        pinRequireLaunch,
+        pinMaxAttempts,
+      );
+      setPinStatus(next);
+      setPinEnableOpen(false);
+      await onRefreshAll();
+      onToast(
+        `PIN Quick-Unlock enabled (auto-wipes after ${next.max_attempts} wrong attempts)`,
+      );
+    } catch (err) {
+      setPinError(String(err));
+      onToast(String(err), "error");
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  const handleDisablePinUnlock = async () => {
+    setPinBusy(true);
+    try {
+      const next = await api.disablePinUnlock();
+      setPinStatus(next);
+      await onRefreshAll();
+      onToast("PIN Quick-Unlock disabled and pin.bin shredded");
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setPinBusy(false);
     }
   };
 
   // --- Full .ivbackup Bundle & Safe Restore Handlers ---
 
-  const handleCreateFullBackup = async (e: FormEvent) => {
-    e.preventDefault();
-    const mp = backupMasterPw;
-    const tc = backupTotpCode.trim() || null;
-    const bp = backupUseSeparatePw ? backupCustomPw : null;
-    setBackupMasterPw("");
-    setBackupTotpCode("");
-    setBackupCustomPw("");
-
-    if (backupUseSeparatePw && (!bp || bp.length < 12)) {
-      onToast("Backup passphrase must be at least 12 characters", "error");
-      return;
-    }
-
-    setBackupBusy(true);
+  const handleStartFullBackup = async () => {
+    if (backupBusy) return;
     try {
       const dest = await api.pickSaveFile(
         "Save Full Encrypted IronVault Backup (.ivbackup)",
@@ -401,12 +571,37 @@ export function SettingsView({
         "IronVault Full Backup",
         ["ivbackup"],
       );
-      if (!dest) {
-        setBackupBusy(false);
-        return;
-      }
+      if (!dest) return;
+      setBackupMasterPw("");
+      setBackupTotpCode("");
+      setBackupCustomPw("");
+      setBackupUseSeparatePw(false);
+      setBackupDestPath(dest);
+    } catch (err) {
+      onToast(String(err), "error");
+    }
+  };
+
+  const handleCreateFullBackup = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!backupDestPath || backupBusy) return;
+    if (backupUseSeparatePw && Array.from(backupCustomPw).length < 12) {
+      onToast("Backup passphrase must be at least 12 characters", "error");
+      return;
+    }
+    const mp = backupMasterPw;
+    const tc = backupTotpCode.trim() || null;
+    const bp = backupUseSeparatePw ? backupCustomPw : null;
+    const dest = backupDestPath;
+    setBackupMasterPw("");
+    setBackupTotpCode("");
+    setBackupCustomPw("");
+
+    setBackupBusy(true);
+    try {
       const res = await api.createFullBackup(mp, tc, bp, dest);
-      setBackupModalOpen(false);
+      setBackupDestPath(null);
+      setBackupUseSeparatePw(false);
       onToast(
         `Saved encrypted .ivbackup (${res.total_files} files, sha256:${res.sha256.slice(0, 10)}…)`,
       );
@@ -419,6 +614,7 @@ export function SettingsView({
   };
 
   const handlePickRestoreBackup = async () => {
+    if (restoreBusy) return;
     try {
       const p = await api.pickOpenFile(
         "Select IronVault Backup Bundle (.ivbackup)",
@@ -428,6 +624,8 @@ export function SettingsView({
       if (p) {
         setRestoreModalPath(p);
         setRestorePassphrase("");
+        setRestoreMasterPw("");
+        setRestoreTotpCode("");
       }
     } catch (err) {
       onToast(String(err), "error");
@@ -436,17 +634,23 @@ export function SettingsView({
 
   const handleExecuteRestore = async (e: FormEvent) => {
     e.preventDefault();
-    if (!restoreModalPath || !restorePassphrase) return;
+    if (!restoreModalPath || !restorePassphrase || restoreBusy) return;
+    if (status.vault_exists && !restoreMasterPw) {
+      onToast("Current Master Password is required to overwrite the active vault", "error");
+      return;
+    }
     const bp = restorePassphrase;
+    const mp = status.vault_exists ? restoreMasterPw : null;
+    const tc = status.totp_required ? restoreTotpCode.trim() || null : null;
     setRestorePassphrase("");
+    setRestoreMasterPw("");
+    setRestoreTotpCode("");
     setRestoreBusy(true);
     try {
-      const res = await api.restoreFullBackup(restoreModalPath, bp);
+      await api.restoreFullBackup(restoreModalPath, bp, mp, tc);
       setRestoreModalPath(null);
       await onRefreshAll();
-      onToast(
-        `Restored ${res.restored_files} file(s) from v${res.app_version} backup. Vault locked — unlock fresh now.`,
-      );
+      // Note: App.tsx displays the single authoritative toast upon receiving `vault-locked: backup_restored`.
     } catch (err) {
       onToast(String(err), "error");
     } finally {
@@ -552,8 +756,12 @@ export function SettingsView({
 
   const handleConfirmToggleScreenShield = async (e: FormEvent) => {
     e.preventDefault();
+    if (shieldBusy || !shieldReauthPw) return;
     const pw = shieldReauthPw;
+    const tc = shieldTotpCode.trim() || null;
     setShieldReauthPw("");
+    setShieldTotpCode("");
+    setShieldBusy(true);
     try {
       await api.updateSettings(
         {
@@ -561,6 +769,7 @@ export function SettingsView({
           screen_shield_enabled: !settings.screen_shield_enabled,
         },
         pw,
+        tc,
       );
       setShieldModalOpen(false);
       await onRefreshAll();
@@ -571,13 +780,24 @@ export function SettingsView({
       );
     } catch (err) {
       onToast(String(err), "error");
+    } finally {
+      setShieldBusy(false);
     }
   };
 
   // --- Google Authenticator 2FA Handlers ---
 
+  const resetTotpFlowState = () => {
+    setTotpStep("idle");
+    setTotpInit(null);
+    setTotpReauthPw("");
+    setTotpVerifyCode("");
+    setTotpError(null);
+  };
+
   const handleStartTotpEnroll = async (e: FormEvent) => {
     e.preventDefault();
+    if (totpBusy) return;
     setTotpError(null);
     const pw = totpReauthPw;
     setTotpReauthPw("");
@@ -595,16 +815,15 @@ export function SettingsView({
 
   const handleConfirmTotpEnroll = async (e: FormEvent) => {
     e.preventDefault();
+    if (totpBusy) return;
     setTotpError(null);
     setTotpBusy(true);
     const code = totpVerifyCode.trim();
     setTotpVerifyCode("");
     try {
       const res = await api.confirmTotpSetup(code);
-      setTotpInit(null);
-      setTotpStep("idle");
-      setRecoveryConfirmed(false);
-      setRecoveryModalCodes(res.recovery_codes);
+      resetTotpFlowState();
+      onShowRecoveryCodes(res.recovery_codes, "Save Your 8 Emergency Recovery Codes");
       await onRefreshAll();
       onToast("Google Authenticator 2FA enabled and bound in vault AAD");
     } catch (err) {
@@ -616,6 +835,7 @@ export function SettingsView({
 
   const handleDisableTotp = async (e: FormEvent) => {
     e.preventDefault();
+    if (totpBusy) return;
     setTotpError(null);
     const pw = totpReauthPw;
     const code = totpVerifyCode.trim();
@@ -624,7 +844,7 @@ export function SettingsView({
     setTotpBusy(true);
     try {
       await api.disableTotp(pw, code);
-      setTotpStep("idle");
+      resetTotpFlowState();
       await onRefreshAll();
       onToast("Google Authenticator 2FA disabled");
     } catch (err) {
@@ -636,15 +856,17 @@ export function SettingsView({
 
   const handleRegenRecovery = async (e: FormEvent) => {
     e.preventDefault();
+    if (totpBusy) return;
     setTotpError(null);
     const pw = totpReauthPw;
+    const tc = totpVerifyCode.trim() || null;
     setTotpReauthPw("");
+    setTotpVerifyCode("");
     setTotpBusy(true);
     try {
-      const codes = await api.regenerateRecoveryCodes(pw);
-      setTotpStep("idle");
-      setRecoveryConfirmed(false);
-      setRecoveryModalCodes(codes);
+      const codes = await api.regenerateRecoveryCodes(pw, tc);
+      resetTotpFlowState();
+      onShowRecoveryCodes(codes, "Save Your 8 New Emergency Recovery Codes");
       await onRefreshAll();
       onToast("Generated 8 fresh single-use recovery codes");
     } catch (err) {
@@ -658,7 +880,8 @@ export function SettingsView({
 
   const handleChangeMasterPassword = async (e: FormEvent) => {
     e.preventDefault();
-    if (newMasterPw.length < 12) {
+    if (mpBusy) return;
+    if (Array.from(newMasterPw).length < 12) {
       onToast("New Master Password must be at least 12 characters", "error");
       return;
     }
@@ -666,17 +889,36 @@ export function SettingsView({
       onToast("New Master Passwords do not match", "error");
       return;
     }
+    if (kfMode === "set" && !kfPath.trim()) {
+      onToast("Select or generate a Keyfile first, or change the Keyfile option", "error");
+      return;
+    }
     const cur = curMasterPw;
     const next = newMasterPw;
+    const tc = status.totp_required ? mpTotpCode.trim() || null : null;
     setCurMasterPw("");
+    setMpTotpCode("");
     setNewMasterPw("");
     setConfirmNewMasterPw("");
     setMpBusy(true);
     try {
-      await api.changeMasterPassword(cur, next, kfMode, kfMode === "set" ? kfPath : null);
+      await api.changeMasterPassword(cur, next, kfMode, kfMode === "set" ? kfPath : null, tc);
       setKfMode("keep");
       setKfPath("");
       await onRefreshAll();
+      // Refresh Windows Hello & PIN statuses (rotating Master Password invalidates/updates quick-unlock blobs)
+      const [nextHello, nextPin] = await Promise.all([
+        api.getWindowsHelloStatus().catch(() => null),
+        api.getPinStatus().catch(() => null),
+      ]);
+      if (nextHello) {
+        setHelloStatus(nextHello);
+        setHelloRequireLaunch(nextHello.require_master_on_launch);
+      }
+      if (nextPin) {
+        setPinStatus(nextPin);
+        setPinRequireLaunch(nextPin.require_master_on_launch);
+      }
       onToast("Master Password & VaultKey re-encrypted cleanly with fresh Argon2id salt");
     } catch (err) {
       onToast(String(err), "error");
@@ -687,17 +929,29 @@ export function SettingsView({
 
   // --- Import / Export ---
 
-  const handleImport = async (format: "bitwarden_json" | "bitwarden_csv" | "keepass_csv") => {
-    const ext = format === "bitwarden_json" ? ["json"] : ["csv"];
+  const handleImport = async (
+    format: "bitwarden_json" | "bitwarden_csv" | "keepass_csv" | "ironvault_protected_json",
+  ) => {
+    if (importBusy) return;
+    const ext =
+      format === "bitwarden_json" || format === "ironvault_protected_json" ? ["json"] : ["csv"];
     const label =
       format === "bitwarden_json"
         ? "Bitwarden JSON"
         : format === "bitwarden_csv"
           ? "Bitwarden CSV"
-          : "KeePass / KeePassXC CSV";
+          : format === "ironvault_protected_json"
+            ? "IronVault Protected JSON"
+            : "KeePass / KeePassXC CSV";
+    setImportBusy(true);
     try {
       const path = await api.pickOpenFile(`Import ${label}`, label, ext);
       if (!path) return;
+      if (format === "ironvault_protected_json") {
+        setProtectedJsonPw("");
+        setProtectedJsonModalPath(path);
+        return;
+      }
       if (format === "bitwarden_json") {
         const res = await api.importFromFile(format, path, false);
         await onRefreshAll();
@@ -717,6 +971,27 @@ export function SettingsView({
       });
     } catch (err) {
       onToast(String(err), "error");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const handleCommitProtectedJson = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!protectedJsonModalPath || !protectedJsonPw || protectedJsonBusy) return;
+    const path = protectedJsonModalPath;
+    const pw = protectedJsonPw;
+    setProtectedJsonPw("");
+    setProtectedJsonBusy(true);
+    try {
+      const res = await api.importFromFile("ironvault_protected_json", path, false, pw);
+      setProtectedJsonModalPath(null);
+      await onRefreshAll();
+      onToast(`Decrypted and imported ${res.imported_count} item(s) from IronVault Protected JSON`);
+    } catch (err) {
+      onToast(String(err), "error");
+    } finally {
+      setProtectedJsonBusy(false);
     }
   };
 
@@ -758,25 +1033,11 @@ export function SettingsView({
     }
   };
 
-  const handleExecuteExport = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!exportModal) return;
-    const mp = exportMasterPw;
-    const tc = exportTotpCode.trim() || null;
-    const ep = exportFilePw;
-    setExportMasterPw("");
-    setExportTotpCode("");
-    setExportFilePw("");
-
-    if (exportModal === "json" && ep.length < 12) {
-      onToast("Export encryption password must be at least 12 characters", "error");
-      return;
-    }
-
-    setExportBusy(true);
+  const handleStartExport = async (kind: "vault" | "json") => {
+    if (exportBusy) return;
     try {
       const dest =
-        exportModal === "vault"
+        kind === "vault"
           ? await api.pickSaveFile(
               "Save Encrypted IronVault Backup",
               `ironvault-backup-${new Date().toISOString().slice(0, 10)}.vault`,
@@ -789,17 +1050,38 @@ export function SettingsView({
               "Encrypted JSON",
               ["json"],
             );
+      if (!dest) return;
+      setExportMasterPw("");
+      setExportTotpCode("");
+      setExportFilePw("");
+      setExportModal({ kind, destPath: dest });
+    } catch (err) {
+      onToast(String(err), "error");
+    }
+  };
 
-      if (!dest) {
-        setExportBusy(false);
-        return;
-      }
+  const handleExecuteExport = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!exportModal || exportBusy) return;
+    if (exportModal.kind === "json" && Array.from(exportFilePw).length < 12) {
+      onToast("Export encryption password must be at least 12 characters", "error");
+      return;
+    }
+    const mp = exportMasterPw;
+    const tc = exportTotpCode.trim() || null;
+    const ep = exportFilePw;
+    const { kind, destPath } = exportModal;
+    setExportMasterPw("");
+    setExportTotpCode("");
+    setExportFilePw("");
 
-      if (exportModal === "vault") {
-        await api.exportVaultBackup(mp, tc, dest);
+    setExportBusy(true);
+    try {
+      if (kind === "vault") {
+        await api.exportVaultBackup(mp, tc, destPath);
         onToast("Encrypted .vault backup saved cleanly");
       } else {
-        await api.exportProtectedJson(mp, tc, ep, dest);
+        await api.exportProtectedJson(mp, tc, ep, destPath);
         onToast("Password-protected AES-256-GCM JSON export saved");
       }
       setExportModal(null);
@@ -809,6 +1091,12 @@ export function SettingsView({
       setExportBusy(false);
     }
   };
+
+  const chromeImportCount = chromePreview
+    ? chromeDupMode === "skip"
+      ? chromePreview.new_rows
+      : chromePreview.valid_rows
+    : 0;
 
   return (
     <div className="h-full overflow-y-auto bg-zinc-950 p-7">
@@ -931,11 +1219,9 @@ export function SettingsView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setTotpStep("idle");
-                    setTotpReauthPw("");
-                  }}
-                  className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                  disabled={totpBusy}
+                  onClick={resetTotpFlowState}
+                  className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1000,12 +1286,14 @@ export function SettingsView({
                       </button>
                       <button
                         type="button"
+                        disabled={totpBusy}
                         onClick={async () => {
-                          await api.cancelTotpSetup();
-                          setTotpInit(null);
-                          setTotpStep("idle");
+                          try {
+                            await api.cancelTotpSetup();
+                          } catch {}
+                          resetTotpFlowState();
                         }}
-                        className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-400 cursor-pointer"
+                        className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-400 disabled:opacity-50 cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -1051,8 +1339,9 @@ export function SettingsView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTotpStep("idle")}
-                  className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-400 cursor-pointer"
+                  disabled={totpBusy}
+                  onClick={resetTotpFlowState}
+                  className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-400 disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1067,27 +1356,41 @@ export function SettingsView({
               className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4"
             >
               <p className="text-xs text-zinc-300">
-                Re-enter your Master Password to invalidate all old recovery codes and generate 8 new ones:
+                Re-enter your Master Password{status.totp_required ? " and a live 6-digit 2FA code" : ""} to invalidate all old recovery codes and generate 8 new ones:
               </p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
                   type="password"
                   value={totpReauthPw}
                   onChange={(e) => setTotpReauthPw(e.target.value)}
                   placeholder="Master Password"
-                  className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100"
+                  className="flex-1 min-w-[160px] rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100"
                 />
+                {status.totp_required && (
+                  <input
+                    type="text"
+                    value={totpVerifyCode}
+                    onChange={(e) => setTotpVerifyCode(e.target.value)}
+                    placeholder="6-digit 2FA code"
+                    className="w-40 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-cyan-300"
+                  />
+                )}
                 <button
                   type="submit"
-                  disabled={totpBusy || !totpReauthPw}
-                  className="rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 cursor-pointer"
+                  disabled={
+                    totpBusy ||
+                    !totpReauthPw ||
+                    (status.totp_required && totpVerifyCode.trim().length < 6)
+                  }
+                  className="rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
                 >
                   Generate 8 New Codes
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTotpStep("idle")}
-                  className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-400 cursor-pointer"
+                  disabled={totpBusy}
+                  onClick={resetTotpFlowState}
+                  className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-400 disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1156,13 +1459,96 @@ export function SettingsView({
               <button
                 type="button"
                 disabled={helloBusy || !helloStatus?.available}
-                onClick={() => setHelloEnableOpen(true)}
+                onClick={() => {
+                  setHelloModalRequireLaunch(helloRequireLaunch);
+                  setHelloMasterPw("");
+                  setHelloTotpCode("");
+                  setHelloEnableOpen(true);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-40 cursor-pointer"
               >
                 <Fingerprint className="h-3.5 w-3.5" />
                 Enable Windows Hello
               </button>
             )}
+          </div>
+        </section>
+
+        {/* 1B-2. PIN Quick-Unlock (With Strict Auto-Wipe Limit) */}
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5 space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10">
+                <Hash className="h-5 w-5 text-emerald-400" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  PIN Quick-Unlock (With Strict Auto-Wipe Limit)
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Fast local unlock for PCs without Windows Hello (or without OS biometrics). Automatically destroys itself after too many wrong tries.
+                </p>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                pinStatus?.enabled_for_vault
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : "border-zinc-700 bg-zinc-800 text-zinc-400"
+              }`}
+            >
+              {pinStatus?.enabled_for_vault
+                ? `Enabled (${pinStatus.remaining_attempts}/${pinStatus.max_attempts} tries left)`
+                : "Disabled"}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-3 text-[11px] text-zinc-400 leading-relaxed">
+            <strong className="text-zinc-200">How Auto-Wipe Works:</strong> Your PIN wraps the vault key with{" "}
+            <strong className="text-zinc-200">Argon2id + AES-256-GCM</strong> in a local{" "}
+            <code className="font-mono text-zinc-300">pin.bin</code> file. Every wrong PIN attempt is tracked on disk across restarts; once{" "}
+            <strong className="text-zinc-200">{pinStatus?.max_attempts ?? 5} failed attempts</strong> are reached,{" "}
+            <code className="font-mono text-zinc-300">pin.bin</code> is overwritten with random bytes and permanently deleted, falling back safely to your full Master Password.
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 pt-3">
+            <div className="text-xs text-zinc-400">
+              {pinStatus?.enabled_for_vault ? (
+                <span>
+                  Auto-wipes after <strong className="text-zinc-200">{pinStatus.max_attempts}</strong> wrong attempts •{" "}
+                  {pinStatus.require_master_on_launch
+                    ? "Master Password required on fresh app launch"
+                    : "PIN allowed immediately on fresh app launch"}
+                </span>
+              ) : (
+                <span>Not configured. Uses 4–32 character local PIN with Argon2id hardening.</span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {pinStatus?.enabled_for_vault && (
+                <button
+                  type="button"
+                  disabled={pinBusy}
+                  onClick={() => void handleDisablePinUnlock()}
+                  className="rounded-lg border border-red-900/70 bg-red-950/40 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/50 cursor-pointer"
+                >
+                  Disable &amp; Wipe PIN
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={pinBusy}
+                onClick={() => {
+                  setPinError(null);
+                  setPinEnableOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
+              >
+                <Hash className="h-3.5 w-3.5" />
+                {pinStatus?.enabled_for_vault ? "Change PIN & Policy" : "Set Up PIN"}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -1389,6 +1775,7 @@ export function SettingsView({
                   void persistGeneralSettings(
                     { idle_timeout_secs: next },
                     `Idle auto-lock timeout set to ${mins} ${mins === 1 ? "minute" : "minutes"}`,
+                    true,
                   );
                 }}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-zinc-100"
@@ -1418,6 +1805,7 @@ export function SettingsView({
                   void persistGeneralSettings(
                     { clipboard_clear_secs: next },
                     `Clipboard auto-clear set to ${next} seconds`,
+                    true,
                   );
                 }}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-zinc-100"
@@ -1479,6 +1867,7 @@ export function SettingsView({
                     next
                       ? "Vault will now lock when minimized to System Tray"
                       : "Vault will stay unlocked when minimized to System Tray",
+                    true,
                   );
                 }}
                 className="h-4 w-4 accent-cyan-500 cursor-pointer"
@@ -1499,6 +1888,7 @@ export function SettingsView({
                   void persistGeneralSettings(
                     { access_log_enabled: next },
                     next ? "Encrypted local Access Log enabled" : "Encrypted local Access Log paused",
+                    true,
                   );
                 }}
                 className="h-4 w-4 accent-cyan-500 cursor-pointer"
@@ -1605,6 +1995,16 @@ export function SettingsView({
               />
             </div>
 
+            {status.totp_required && (
+              <input
+                type="text"
+                value={mpTotpCode}
+                onChange={(e) => setMpTotpCode(e.target.value)}
+                placeholder="Live 6-digit Google Authenticator Code (required for Master Password rotation)"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-cyan-300"
+              />
+            )}
+
             <div className="flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1.5 text-zinc-400">
                 <FileKey2 className="h-3.5 w-3.5 text-amber-400" />
@@ -1624,30 +2024,40 @@ export function SettingsView({
                 <>
                   <button
                     type="button"
+                    disabled={mpBusy}
                     onClick={async () => {
-                      const p = await api.pickOpenFile("Select Keyfile");
-                      if (p) setKfPath(p);
+                      try {
+                        const p = await api.pickOpenFile("Select Keyfile");
+                        if (p) setKfPath(p);
+                      } catch (err) {
+                        onToast(String(err), "error");
+                      }
                     }}
-                    className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-zinc-200 cursor-pointer"
+                    className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-zinc-200 disabled:opacity-50 cursor-pointer"
                   >
                     Browse…
                   </button>
                   <button
                     type="button"
+                    disabled={mpBusy}
                     onClick={async () => {
-                      const dest = await api.pickSaveFile(
-                        "Generate New Keyfile",
-                        "ironvault.keyfile",
-                        "Keyfile",
-                        ["keyfile", "key"],
-                      );
-                      if (dest) {
-                        const saved = await api.generateKeyfile(dest);
-                        setKfPath(saved);
-                        onToast("New 64-byte CSPRNG keyfile generated");
+                      try {
+                        const dest = await api.pickSaveFile(
+                          "Generate New Keyfile",
+                          "ironvault.keyfile",
+                          "Keyfile",
+                          ["keyfile", "key"],
+                        );
+                        if (dest) {
+                          const saved = await api.generateKeyfile(dest);
+                          setKfPath(saved);
+                          onToast("New 64-byte CSPRNG keyfile generated");
+                        }
+                      } catch (err) {
+                        onToast(String(err), "error");
                       }
                     }}
-                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-amber-300 cursor-pointer"
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-amber-300 disabled:opacity-50 cursor-pointer"
                   >
                     Generate New
                   </button>
@@ -1662,7 +2072,13 @@ export function SettingsView({
 
             <button
               type="submit"
-              disabled={mpBusy || !curMasterPw || !newMasterPw || !confirmNewMasterPw}
+              disabled={
+                mpBusy ||
+                !curMasterPw ||
+                !newMasterPw ||
+                !confirmNewMasterPw ||
+                (status.totp_required && mpTotpCode.trim().length < 6)
+              }
               className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
             >
               {mpBusy ? "Re-keying Vault…" : "Update Master Password"}
@@ -1807,10 +2223,19 @@ export function SettingsView({
                 </button>
                 <button
                   type="button"
+                  disabled={importBusy}
                   onClick={() => void handleImport("keepass_csv")}
-                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-left text-xs text-zinc-200 hover:border-cyan-500/40 cursor-pointer"
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-left text-xs text-zinc-200 hover:border-cyan-500/40 disabled:opacity-50 cursor-pointer"
                 >
                   Import KeePass / KeePassXC CSV…
+                </button>
+                <button
+                  type="button"
+                  disabled={importBusy}
+                  onClick={() => void handleImport("ironvault_protected_json")}
+                  className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-left text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+                >
+                  Import IronVault Protected JSON…
                 </button>
               </div>
             </div>
@@ -1828,32 +2253,36 @@ export function SettingsView({
               <div className="flex flex-col gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setBackupModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3 py-2 text-left text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                  disabled={backupBusy}
+                  onClick={() => void handleStartFullBackup()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3 py-2 text-left text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
                 >
                   <Archive className="h-3.5 w-3.5" />
                   Create Full Encrypted Backup (.ivbackup)…
                 </button>
                 <button
                   type="button"
+                  disabled={restoreBusy}
                   onClick={() => void handlePickRestoreBackup()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left text-xs font-medium text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left text-xs font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   Verify & Restore from .ivbackup…
                 </button>
                 <button
                   type="button"
-                  onClick={() => setExportModal("vault")}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-left text-xs text-zinc-300 hover:border-cyan-500/40 cursor-pointer"
+                  disabled={exportBusy}
+                  onClick={() => void handleStartExport("vault")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-left text-xs text-zinc-300 hover:border-cyan-500/40 disabled:opacity-50 cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
                   Export .vault File Only…
                 </button>
                 <button
                   type="button"
-                  onClick={() => setExportModal("json")}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-left text-xs text-zinc-300 hover:border-cyan-500/40 cursor-pointer"
+                  disabled={exportBusy}
+                  onClick={() => void handleStartExport("json")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-left text-xs text-zinc-300 hover:border-cyan-500/40 disabled:opacity-50 cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
                   Export Password-Protected JSON…
@@ -1885,7 +2314,7 @@ export function SettingsView({
                 : "Enable Screen Capture Shield?"}
             </div>
             <p className="text-xs text-zinc-400">
-              Re-enter your Master Password to update `SetWindowDisplayAffinity`.
+              Re-enter your Master Password{status.totp_required && settings.screen_shield_enabled ? " and 6-digit 2FA code" : ""} to update `SetWindowDisplayAffinity`.
             </p>
             <input
               type="password"
@@ -1893,25 +2322,152 @@ export function SettingsView({
               onChange={(e) => setShieldReauthPw(e.target.value)}
               placeholder="Master Password"
               autoFocus
+              disabled={shieldBusy}
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
             />
+            {status.totp_required && settings.screen_shield_enabled && (
+              <input
+                type="text"
+                value={shieldTotpCode}
+                onChange={(e) => setShieldTotpCode(e.target.value)}
+                placeholder="Live 6-digit Google Authenticator Code"
+                disabled={shieldBusy}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-cyan-300"
+              />
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={shieldBusy}
                 onClick={() => {
                   setShieldModalOpen(false);
                   setShieldReauthPw("");
+                  setShieldTotpCode("");
                 }}
-                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={!shieldReauthPw}
+                disabled={
+                  shieldBusy ||
+                  !shieldReauthPw ||
+                  (status.totp_required && settings.screen_shield_enabled && shieldTotpCode.trim().length < 6)
+                }
                 className="rounded-lg bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
               >
-                Confirm
+                {shieldBusy ? "Verifying…" : "Confirm"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Weakening Windows Hello Launch Policy Re-Auth Modal */}
+      {helloPolicyModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleConfirmWeakenHelloPolicy}
+            className="w-full max-w-sm rounded-2xl border border-indigo-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Fingerprint className="h-4 w-4 text-indigo-400" />
+              Allow Windows Hello on Fresh Launch?
+            </div>
+            <p className="text-xs text-zinc-400">
+              Weakening launch protection requires verifying your Master Password
+              {status.totp_required ? " and 6-digit 2FA code" : ""}.
+            </p>
+            <input
+              type="password"
+              value={helloPolicyPw}
+              onChange={(e) => setHelloPolicyPw(e.target.value)}
+              placeholder="Master Password"
+              autoFocus
+              disabled={helloPolicyBusy}
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
+            />
+            {status.totp_required && (
+              <input
+                type="text"
+                value={helloPolicyTotp}
+                onChange={(e) => setHelloPolicyTotp(e.target.value)}
+                placeholder="Live 6-digit Google Authenticator Code"
+                disabled={helloPolicyBusy}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-cyan-300"
+              />
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={helloPolicyBusy}
+                onClick={() => {
+                  setHelloPolicyModalOpen(false);
+                  setHelloPolicyPw("");
+                  setHelloPolicyTotp("");
+                }}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  helloPolicyBusy ||
+                  !helloPolicyPw ||
+                  (status.totp_required && helloPolicyTotp.trim().length < 6)
+                }
+                className="rounded-lg bg-indigo-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50 cursor-pointer"
+              >
+                {helloPolicyBusy ? "Verifying…" : "Confirm"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Import IronVault Protected JSON Password Modal */}
+      {protectedJsonModalPath && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleCommitProtectedJson}
+            className="w-full max-w-md rounded-2xl border border-emerald-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Upload className="h-4 w-4 text-emerald-400" />
+              Import IronVault Protected JSON
+            </div>
+            <div className="truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-400">
+              {protectedJsonModalPath}
+            </div>
+            <input
+              type="password"
+              value={protectedJsonPw}
+              onChange={(e) => setProtectedJsonPw(e.target.value)}
+              placeholder="Export Encryption Password"
+              autoFocus
+              disabled={protectedJsonBusy}
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={protectedJsonBusy}
+                onClick={() => {
+                  setProtectedJsonModalPath(null);
+                  setProtectedJsonPw("");
+                }}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={protectedJsonBusy || !protectedJsonPw}
+                className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+              >
+                {protectedJsonBusy ? "Decrypting & Importing…" : "Decrypt & Import"}
               </button>
             </div>
           </form>
@@ -1926,10 +2482,13 @@ export function SettingsView({
             className="w-full max-w-md rounded-2xl border border-zinc-700 bg-zinc-900 p-5 space-y-4 shadow-2xl"
           >
             <h3 className="text-sm font-semibold text-zinc-100">
-              {exportModal === "vault"
+              {exportModal.kind === "vault"
                 ? "Re-Verify to Export Encrypted .vault Backup"
                 : "Re-Verify for Password-Protected JSON Export"}
             </h3>
+            <div className="truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-400">
+              Destination: {exportModal.destPath}
+            </div>
             <div className="space-y-3 text-xs">
               <input
                 type="password"
@@ -1937,6 +2496,7 @@ export function SettingsView({
                 onChange={(e) => setExportMasterPw(e.target.value)}
                 placeholder="Master Password"
                 autoFocus
+                disabled={exportBusy}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
               />
               {status.totp_required && (
@@ -1945,15 +2505,17 @@ export function SettingsView({
                   value={exportTotpCode}
                   onChange={(e) => setExportTotpCode(e.target.value)}
                   placeholder="Live 6-digit Google Authenticator Code"
+                  disabled={exportBusy}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-cyan-300"
                 />
               )}
-              {exportModal === "json" && (
+              {exportModal.kind === "json" && (
                 <input
                   type="password"
                   value={exportFilePw}
                   onChange={(e) => setExportFilePw(e.target.value)}
                   placeholder="Export Encryption Password (min 12 chars)"
+                  disabled={exportBusy}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
                 />
               )}
@@ -1961,13 +2523,14 @@ export function SettingsView({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={exportBusy}
                 onClick={() => {
                   setExportModal(null);
                   setExportMasterPw("");
                   setExportTotpCode("");
                   setExportFilePw("");
                 }}
-                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1977,85 +2540,14 @@ export function SettingsView({
                   exportBusy ||
                   !exportMasterPw ||
                   (status.totp_required && exportTotpCode.trim().length < 6) ||
-                  (exportModal === "json" && exportFilePw.length < 12)
+                  (exportModal.kind === "json" && Array.from(exportFilePw).length < 12)
                 }
                 className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
               >
-                {exportBusy ? "Encrypting…" : "Choose Destination & Export"}
+                {exportBusy ? "Encrypting…" : "Verify & Export"}
               </button>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* One-Time Emergency Recovery Codes Modal */}
-      {recoveryModalCodes && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-amber-500/40 bg-zinc-900 p-6 space-y-4 shadow-2xl">
-            <div className="flex items-start gap-3">
-              <ShieldAlert className="h-6 w-6 shrink-0 text-amber-400" />
-              <div>
-                <h3 className="text-base font-semibold text-zinc-100">
-                  Save Your 8 Emergency Recovery Codes
-                </h3>
-                <p className="text-xs text-zinc-400 mt-1">
-                  These single-use codes are shown <strong className="text-amber-300">ONLY ONCE</strong>. Only their salted SHA-256 hashes are stored inside your vault. Print or write them down in a safe physical place.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-              {recoveryModalCodes.map((code, i) => (
-                <div
-                  key={i}
-                  className="flex items-center justify-between rounded-lg border border-zinc-800/80 bg-zinc-900/70 px-3 py-2 text-xs"
-                >
-                  <span className="text-zinc-500 font-mono mr-2">{i + 1}.</span>
-                  <ColorizedSecret value={code} />
-                </div>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  void onCopy(recoveryModalCodes.join("\n"), "All 8 Recovery Codes")
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
-              >
-                <Copy className="h-3.5 w-3.5" /> Copy All
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 cursor-pointer"
-              >
-                <Printer className="h-3.5 w-3.5" /> Print
-              </button>
-            </div>
-
-            <label className="flex items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2.5 text-xs text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={recoveryConfirmed}
-                onChange={(e) => setRecoveryConfirmed(e.target.checked)}
-                className="h-4 w-4 accent-cyan-500 cursor-pointer"
-              />
-              I have safely saved or printed these 8 recovery codes.
-            </label>
-
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={!recoveryConfirmed}
-                onClick={() => setRecoveryModalCodes(null)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-40 cursor-pointer"
-              >
-                <CheckCircle2 className="h-4 w-4" /> Done
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -2080,6 +2572,7 @@ export function SettingsView({
                 onChange={(e) => setHelloMasterPw(e.target.value)}
                 placeholder="Master Password"
                 autoFocus
+                disabled={helloBusy}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
               />
               {status.totp_required && (
@@ -2088,14 +2581,16 @@ export function SettingsView({
                   value={helloTotpCode}
                   onChange={(e) => setHelloTotpCode(e.target.value)}
                   placeholder="Live 6-digit Google Authenticator Code"
+                  disabled={helloBusy}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-cyan-300"
                 />
               )}
               <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={helloRequireLaunch}
-                  onChange={(e) => setHelloRequireLaunch(e.target.checked)}
+                  checked={helloModalRequireLaunch}
+                  disabled={helloBusy}
+                  onChange={(e) => setHelloModalRequireLaunch(e.target.checked)}
                   className="accent-indigo-500"
                 />
                 <span>Require Master Password on fresh app launch</span>
@@ -2104,12 +2599,13 @@ export function SettingsView({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={helloBusy}
                 onClick={() => {
                   setHelloEnableOpen(false);
                   setHelloMasterPw("");
                   setHelloTotpCode("");
                 }}
-                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -2129,8 +2625,122 @@ export function SettingsView({
         </div>
       )}
 
+      {/* Enable / Change PIN Quick-Unlock Modal */}
+      {pinEnableOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleEnablePinUnlock}
+            className="w-full max-w-md rounded-2xl border border-emerald-500/40 bg-zinc-900 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Hash className="h-4 w-4 text-emerald-400" />
+              {pinStatus?.enabled_for_vault ? "Change PIN Quick-Unlock" : "Set Up PIN Quick-Unlock"}
+            </div>
+            <p className="text-xs text-zinc-400">
+              Verify your Master Password{status.totp_required ? " and 6-digit 2FA code" : ""}, then choose a local PIN (4–32 characters).
+            </p>
+            <div className="space-y-3 text-xs">
+              <input
+                type="password"
+                value={pinMasterPw}
+                onChange={(e) => setPinMasterPw(e.target.value)}
+                placeholder="Master Password"
+                autoFocus
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              />
+              {status.totp_required && (
+                <input
+                  type="text"
+                  value={pinTotpCode}
+                  onChange={(e) => setPinTotpCode(e.target.value)}
+                  placeholder="Live 6-digit Google Authenticator Code"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-cyan-300"
+                />
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  value={pinValue}
+                  onChange={(e) => setPinValue(e.target.value)}
+                  placeholder="New PIN (4–32 chars)"
+                  maxLength={32}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+                />
+                <input
+                  type="password"
+                  value={pinConfirm}
+                  onChange={(e) => setPinConfirm(e.target.value)}
+                  placeholder="Confirm PIN"
+                  maxLength={32}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
+                <span className="text-zinc-300">Auto-wipe PIN after wrong tries:</span>
+                <select
+                  value={pinMaxAttempts}
+                  onChange={(e) => setPinMaxAttempts(Number(e.target.value))}
+                  className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-xs text-emerald-300"
+                >
+                  <option value={3}>3 attempts (Strict)</option>
+                  <option value={5}>5 attempts (Default)</option>
+                  <option value={8}>8 attempts</option>
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pinRequireLaunch}
+                  onChange={(e) => setPinRequireLaunch(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>Require Master Password on fresh app launch (PIN for quick re-unlocks)</span>
+              </label>
+
+              {pinError && (
+                <div className="rounded-lg border border-red-900/60 bg-red-950/40 px-3 py-2 text-xs text-red-300">
+                  {pinError}
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={pinBusy}
+                onClick={() => {
+                  setPinEnableOpen(false);
+                  setPinMasterPw("");
+                  setPinTotpCode("");
+                  setPinValue("");
+                  setPinConfirm("");
+                  setPinError(null);
+                }}
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  pinBusy ||
+                  !pinMasterPw ||
+                  pinValue.trim().length < 4 ||
+                  !pinConfirm.trim() ||
+                  (status.totp_required && pinTotpCode.trim().length < 6)
+                }
+                className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+              >
+                {pinBusy ? "Encrypting PIN…" : "Save PIN Quick-Unlock"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Full .ivbackup Creation Modal */}
-      {backupModalOpen && (
+      {backupDestPath && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
           <form
             onSubmit={handleCreateFullBackup}
@@ -2145,6 +2755,9 @@ export function SettingsView({
               <code className="font-mono text-zinc-200">media/</code>,{" "}
               <code className="font-mono text-zinc-200">attachments/</code>, and a SHA-256 manifest into an Argon2id + AES-256-GCM archive.
             </p>
+            <div className="truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-400">
+              Destination: {backupDestPath}
+            </div>
             <div className="space-y-3 text-xs">
               <input
                 type="password"
@@ -2152,6 +2765,7 @@ export function SettingsView({
                 onChange={(e) => setBackupMasterPw(e.target.value)}
                 placeholder="Master Password"
                 autoFocus
+                disabled={backupBusy}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
               />
               {status.totp_required && (
@@ -2160,6 +2774,7 @@ export function SettingsView({
                   value={backupTotpCode}
                   onChange={(e) => setBackupTotpCode(e.target.value)}
                   placeholder="Live 6-digit Google Authenticator Code"
+                  disabled={backupBusy}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-cyan-300"
                 />
               )}
@@ -2167,6 +2782,7 @@ export function SettingsView({
                 <input
                   type="checkbox"
                   checked={backupUseSeparatePw}
+                  disabled={backupBusy}
                   onChange={(e) => setBackupUseSeparatePw(e.target.checked)}
                   className="accent-emerald-500"
                 />
@@ -2178,6 +2794,7 @@ export function SettingsView({
                   value={backupCustomPw}
                   onChange={(e) => setBackupCustomPw(e.target.value)}
                   placeholder="Backup Passphrase (min 12 chars)"
+                  disabled={backupBusy}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
                 />
               )}
@@ -2200,13 +2817,15 @@ export function SettingsView({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={backupBusy}
                 onClick={() => {
-                  setBackupModalOpen(false);
+                  setBackupDestPath(null);
+                  setBackupUseSeparatePw(false);
                   setBackupMasterPw("");
                   setBackupTotpCode("");
                   setBackupCustomPw("");
                 }}
-                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -2216,11 +2835,11 @@ export function SettingsView({
                   backupBusy ||
                   !backupMasterPw ||
                   (status.totp_required && backupTotpCode.trim().length < 6) ||
-                  (backupUseSeparatePw && backupCustomPw.length < 12)
+                  (backupUseSeparatePw && Array.from(backupCustomPw).length < 12)
                 }
                 className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
               >
-                {backupBusy ? "Streaming & Encrypting…" : "Choose Location & Backup"}
+                {backupBusy ? "Streaming & Encrypting…" : "Verify & Create Backup"}
               </button>
             </div>
           </form>
@@ -2245,14 +2864,37 @@ export function SettingsView({
             <div className="truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-400">
               {restoreModalPath}
             </div>
-            <input
-              type="password"
-              value={restorePassphrase}
-              onChange={(e) => setRestorePassphrase(e.target.value)}
-              placeholder="Backup Passphrase (or Master Password used to encrypt backup)"
-              autoFocus
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
-            />
+            <div className="space-y-3 text-xs">
+              <input
+                type="password"
+                value={restorePassphrase}
+                onChange={(e) => setRestorePassphrase(e.target.value)}
+                placeholder="Backup Passphrase (or Master Password used to encrypt backup)"
+                autoFocus
+                disabled={restoreBusy}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              />
+              {status.vault_exists && (
+                <input
+                  type="password"
+                  value={restoreMasterPw}
+                  onChange={(e) => setRestoreMasterPw(e.target.value)}
+                  placeholder="Current Live Vault Master Password (required to authorize overwrite)"
+                  disabled={restoreBusy}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+                />
+              )}
+              {status.vault_exists && status.totp_required && (
+                <input
+                  type="text"
+                  value={restoreTotpCode}
+                  onChange={(e) => setRestoreTotpCode(e.target.value)}
+                  placeholder="Live 6-digit Google Authenticator Code"
+                  disabled={restoreBusy}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-cyan-300"
+                />
+              )}
+            </div>
             {restoreBusy && backupProgress && (
               <div className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
                 <div className="flex justify-between text-[11px]">
@@ -2271,17 +2913,25 @@ export function SettingsView({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={restoreBusy}
                 onClick={() => {
                   setRestoreModalPath(null);
                   setRestorePassphrase("");
+                  setRestoreMasterPw("");
+                  setRestoreTotpCode("");
                 }}
-                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={restoreBusy || !restorePassphrase}
+                disabled={
+                  restoreBusy ||
+                  !restorePassphrase ||
+                  (status.vault_exists && !restoreMasterPw) ||
+                  (status.vault_exists && status.totp_required && restoreTotpCode.trim().length < 6)
+                }
                 className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
               >
                 {restoreBusy ? "Verifying & Restoring…" : "Verify & Restore Now"}
@@ -2419,22 +3069,23 @@ export function SettingsView({
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
+                disabled={chromeBusy}
                 onClick={() => {
                   setChromeCsvPath(null);
                   setChromePreview(null);
                   setChromeShredCsv(false);
                 }}
-                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={chromeBusy || chromePreview.valid_rows === 0}
+                disabled={chromeBusy || chromeImportCount === 0}
                 onClick={() => void handleCommitChromeCsv()}
                 className="rounded-lg bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
               >
-                {chromeBusy ? "Importing…" : `Import ${chromePreview.valid_rows} Row(s)`}
+                {chromeBusy ? "Importing…" : `Import ${chromeImportCount} Row(s)`}
               </button>
             </div>
           </div>
@@ -2491,11 +3142,12 @@ export function SettingsView({
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
+                disabled={genericCsvBusy}
                 onClick={() => {
                   setGenericCsvModal(null);
                   setGenericShredCsv(false);
                 }}
-                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+                className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>

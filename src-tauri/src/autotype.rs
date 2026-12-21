@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::thread;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use url::Url;
 use zeroize::Zeroizing;
 
 use crate::totp::compute_item_totp;
@@ -20,6 +21,10 @@ pub enum AutoTypeError {
     NoTargetWindow,
     #[error("Could not focus target window (it may have closed or be running as Administrator — Windows UIPI blocks input into elevated windows)")]
     FocusBlockedByUipi,
+    #[error("Target window lost focus during Auto-Type — aborted immediately to protect your credentials")]
+    FocusLost,
+    #[error("Modifier keys (Ctrl/Alt/Shift/Win) are still held — release all keys and try Auto-Type again")]
+    ModifiersHeld,
     #[error("Windows blocked simulated keystrokes (target window is likely running as Administrator / elevated privilege)")]
     InputBlockedByUipi,
     #[error("Failed to compute TOTP code for Auto-Type: {0}")]
@@ -62,6 +67,10 @@ pub enum AutoTypeToken {
 
 pub enum ResolvedAction {
     Text(Zeroizing<String>),
+    /// Password text eligible for two-channel obfuscation
+    Password(Zeroizing<String>),
+    /// Stored TOTP secret/URI — computed lazily at injection time so `{DELAY}` never expires the code
+    Totp(Zeroizing<String>),
     Tab,
     Enter,
     Space,
@@ -117,8 +126,12 @@ pub fn parse_autotype_sequence(seq: &str) -> Result<Vec<AutoTypeToken>, AutoType
                     tokens.push(AutoTypeToken::Enter);
                 } else if upper == "SPACE" {
                     tokens.push(AutoTypeToken::Space);
-                } else if let Some(rest) = upper.strip_prefix("DELAY ") {
-                    let ms: u64 = rest.trim().parse().map_err(|_| {
+                } else if upper.starts_with("DELAY")
+                    && upper.len() > 5
+                    && upper.as_bytes()[5].is_ascii_whitespace()
+                {
+                    let rest = upper[5..].trim();
+                    let ms: u64 = rest.parse().map_err(|_| {
                         AutoTypeError::InvalidSequence(format!(
                             "Invalid delay value in '{{{}}}'",
                             trimmed
@@ -159,7 +172,8 @@ pub fn parse_autotype_sequence(seq: &str) -> Result<Vec<AutoTypeToken>, AutoType
     Ok(tokens)
 }
 
-/// Resolves parsed tokens against a Login item (computing live TOTP if `{TOTP}` is used).
+/// Resolves parsed tokens against a Login item (validating TOTP secret upfront while computing
+/// the live code lazily right at injection time so multi-second delays never expire the code).
 /// All secret values are wrapped in `Zeroizing<String>` so they are scrubbed on drop.
 pub fn resolve_autotype_actions(
     tokens: &[AutoTypeToken],
@@ -172,15 +186,24 @@ pub fn resolve_autotype_actions(
                 actions.push(ResolvedAction::Text(Zeroizing::new(login.username.clone())));
             }
             AutoTypeToken::Password => {
-                actions.push(ResolvedAction::Text(Zeroizing::new(login.password.clone())));
+                actions.push(ResolvedAction::Password(Zeroizing::new(
+                    login.password.clone(),
+                )));
             }
             AutoTypeToken::Totp => {
-                let secret = login.totp_secret.as_deref().ok_or_else(|| {
-                    AutoTypeError::TotpFailed("This login has no TOTP secret configured".into())
-                })?;
-                let info = compute_item_totp(secret)
+                let secret = login
+                    .totp_secret
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        AutoTypeError::TotpFailed(
+                            "This login has no TOTP secret configured".into(),
+                        )
+                    })?;
+                // Validate secret upfront so invalid secrets fail before focusing/minimizing
+                let _ = compute_item_totp(secret)
                     .map_err(|e| AutoTypeError::TotpFailed(e.to_string()))?;
-                actions.push(ResolvedAction::Text(Zeroizing::new(info.code)));
+                actions.push(ResolvedAction::Totp(Zeroizing::new(secret.to_string())));
             }
             AutoTypeToken::Tab => actions.push(ResolvedAction::Tab),
             AutoTypeToken::Enter => actions.push(ResolvedAction::Enter),
@@ -194,25 +217,62 @@ pub fn resolve_autotype_actions(
     Ok(actions)
 }
 
+/// Resolves the best Auto-Type sequence for a Login against a target window title,
+/// evaluating per-window `auto_type_rules` before falling back to `auto_type_sequence` or default.
+pub fn resolve_autotype_sequence_for_window(login: &LoginData, window_title: &str) -> String {
+    if !window_title.trim().is_empty() {
+        for rule in &login.auto_type_rules {
+            if !rule.sequence.trim().is_empty()
+                && wildcard_match_ci(&rule.window_pattern, window_title)
+            {
+                return rule.sequence.trim().to_string();
+            }
+        }
+    }
+    login
+        .auto_type_sequence
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| DEFAULT_AUTOTYPE_SEQUENCE.to_string())
+}
+
+fn has_valid_scheme_prefix(s: &str) -> bool {
+    let Some((scheme, _)) = s.split_once("://") else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 /// Extracts a normalized lowercase hostname from a URL string (without network calls).
+/// Properly handles bracketed IPv6 (`[::1]`), ignores query/fragment `@`, and preserves `www.com`.
 pub fn extract_url_host(raw_url: &str) -> Option<String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let without_scheme = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
-    let authority = without_scheme.split('/').next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = host_port
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    let parsed = if has_valid_scheme_prefix(trimmed) {
+        Url::parse(trimmed).ok()?
+    } else {
+        Url::parse(&format!("https://{}", trimmed)).ok()?
+    };
+    let raw_host = parsed.host_str()?.trim().to_ascii_lowercase();
+    if raw_host.is_empty() {
+        return None;
+    }
+    let host = if !raw_host.starts_with('[')
+        && raw_host.starts_with("www.")
+        && raw_host[4..].contains('.')
+    {
+        raw_host[4..].to_string()
+    } else {
+        raw_host
+    };
     if host.is_empty() {
         None
     } else {
@@ -220,13 +280,13 @@ pub fn extract_url_host(raw_url: &str) -> Option<String> {
     }
 }
 
-/// Simple case-insensitive wildcard pattern matching (`*` matches any sequence).
+/// Unicode case-insensitive wildcard pattern matching (`*` matches any sequence).
 fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
-    let p = pattern.trim().to_ascii_lowercase();
+    let p = pattern.trim().to_lowercase();
     if p.is_empty() {
         return false;
     }
-    let t = text.to_ascii_lowercase();
+    let t = text.to_lowercase();
     if !p.contains('*') {
         return t.contains(&p);
     }
@@ -255,12 +315,83 @@ fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
     true
 }
 
+fn contains_token_bounded(haystack: &str, needle: &str, is_host: bool) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let abs = start + rel;
+        let end = abs + needle.len();
+        let prev_ok = haystack[..abs]
+            .chars()
+            .next_back()
+            .map(|c| {
+                if is_host {
+                    !c.is_alphanumeric() && c != '.' && c != '-'
+                } else {
+                    !c.is_alphanumeric()
+                }
+            })
+            .unwrap_or(true);
+        let next_ok = haystack[end..]
+            .chars()
+            .next()
+            .map(|c| {
+                if is_host {
+                    !c.is_alphanumeric() && c != '-'
+                } else {
+                    !c.is_alphanumeric()
+                }
+            })
+            .unwrap_or(true);
+        if prev_ok && next_ok {
+            return true;
+        }
+        let step = haystack[abs..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        start = abs + step;
+    }
+    false
+}
+
+fn extract_registrable_brand(host: &str) -> Option<&str> {
+    if host.starts_with('[') || host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
+    if labels.is_empty() {
+        return None;
+    }
+    const GENERIC_SUBDOMAINS: &[&str] = &[
+        "login", "auth", "sso", "app", "mail", "accounts", "account", "portal", "id", "my",
+        "web", "secure", "signin", "www", "api", "dev", "staging", "admin", "console", "cloud",
+    ];
+    let candidate = if labels.len() == 1 {
+        labels[0]
+    } else if labels.len() >= 3
+        && labels[labels.len() - 1].len() == 2
+        && matches!(
+            labels[labels.len() - 2],
+            "co" | "com" | "org" | "net" | "gov" | "edu" | "ac"
+        )
+    {
+        labels[labels.len() - 3]
+    } else {
+        labels[labels.len() - 2]
+    };
+    if candidate.len() >= 3 && !GENERIC_SUBDOMAINS.contains(&candidate) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 /// Scores and ranks active Login items against a captured foreground window title.
 pub fn match_login_items_for_window(
     items: &[VaultItem],
     window_title: &str,
 ) -> Vec<AutoTypeCandidateDto> {
-    let wt_lower = window_title.trim().to_ascii_lowercase();
+    let wt_lower = window_title.trim().to_lowercase();
     let mut out = Vec::new();
 
     for item in items {
@@ -299,19 +430,18 @@ pub fn match_login_items_for_window(
                 }
             }
 
-            // 2. Hostnames parsed from saved URLs
+            // 2. Hostnames parsed from saved URLs (with domain/word boundary checks)
             if score < 80 {
                 for url in &login.urls {
                     if let Some(host) = extract_url_host(url) {
-                        if wt_lower.contains(&host) {
+                        if contains_token_bounded(&wt_lower, &host, true) {
                             score = 80;
                             reason = Some(format!("URL host {}", host));
                             break;
                         }
-                        // Also check primary domain label (e.g. "github" from "github.com")
-                        let brand = host.split('.').next().unwrap_or("");
-                        if brand.len() >= 3 && wt_lower.contains(brand) {
-                            if score < 65 {
+                        // Check registrable domain brand (e.g. "bank" from "login.bank.com", never "login")
+                        if let Some(brand) = extract_registrable_brand(&host) {
+                            if contains_token_bounded(&wt_lower, brand, false) && score < 65 {
                                 score = 65;
                                 reason = Some(format!("Domain {}", host));
                             }
@@ -322,23 +452,27 @@ pub fn match_login_items_for_window(
 
             // 3. Item title match
             if score < 50 {
-                let t = item.title.trim().to_ascii_lowercase();
-                if t.len() >= 3 && wt_lower.contains(&t) {
+                let t = item.title.trim().to_lowercase();
+                if t.len() >= 3 && contains_token_bounded(&wt_lower, &t, false) {
                     score = 50;
                     reason = Some("Title match".to_string());
                 }
             }
         }
 
-        let sequence = matched_rule_sequence
-            .or_else(|| {
-                login
-                    .auto_type_sequence
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| s.to_string())
-            })
-            .unwrap_or_else(|| DEFAULT_AUTOTYPE_SEQUENCE.to_string());
+        let sequence = if item.reprompt {
+            "Protected (Master Password required)".to_string()
+        } else {
+            matched_rule_sequence
+                .or_else(|| {
+                    login
+                        .auto_type_sequence
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_else(|| DEFAULT_AUTOTYPE_SEQUENCE.to_string())
+        };
 
         out.push(AutoTypeCandidateDto {
             id: item.id.clone(),
@@ -371,7 +505,7 @@ pub fn match_login_items_for_window(
 /// middle slice(s) via Win+V-excluded clipboard ensures neither a keyboard-only logger nor
 /// a clipboard-only monitor sees the full secret, while staying 100% safe across all fields.
 pub fn split_for_two_channel(text: &str) -> Vec<(bool, Zeroizing<String>)> {
-    let chars: Vec<char> = text.chars().collect();
+    let chars = Zeroizing::new(text.chars().map(|c| c as u32).collect::<Vec<u32>>());
     if chars.len() < 6 {
         return vec![(false, Zeroizing::new(text.to_string()))];
     }
@@ -385,10 +519,13 @@ pub fn split_for_two_channel(text: &str) -> Vec<(bool, Zeroizing<String>)> {
         let take = if rem <= 3 {
             rem
         } else {
-            let max_chunk = (rem / 2).max(2).min(5);
+            let max_chunk = (rem / 2).clamp(2, 5);
             OsRng.gen_range(1..=max_chunk)
         };
-        let chunk: String = chars[idx..idx + take].iter().collect();
+        let chunk: String = chars[idx..idx + take]
+            .iter()
+            .filter_map(|&cp| char::from_u32(cp))
+            .collect();
         segments.push((use_clip, Zeroizing::new(chunk)));
         idx += take;
         use_clip = !use_clip;
@@ -413,15 +550,22 @@ mod win_impl {
         VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindow,
-        SetForegroundWindow, ShowWindow, SW_RESTORE,
+        GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
 
-    pub fn capture_foreground_window() -> Option<CapturedWindow> {
+    pub fn capture_foreground_window_excluding_pid(exclude_pid: Option<u32>) -> Option<CapturedWindow> {
         unsafe {
             let hwnd = GetForegroundWindow();
             if hwnd.0.is_null() {
                 return None;
+            }
+            if let Some(ex_pid) = exclude_pid {
+                let mut pid = 0u32;
+                let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid == ex_pid {
+                    return None;
+                }
             }
             let len = GetWindowTextLengthW(hwnd);
             let title = if len > 0 {
@@ -438,19 +582,37 @@ mod win_impl {
         }
     }
 
+    pub fn capture_foreground_window() -> Option<CapturedWindow> {
+        capture_foreground_window_excluding_pid(None)
+    }
+
+    fn ensure_foreground(target: HWND) -> Result<(), AutoTypeError> {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg != target {
+            return Err(AutoTypeError::FocusLost);
+        }
+        Ok(())
+    }
+
     fn any_modifier_pressed() -> bool {
         let mods = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN];
         unsafe { mods.iter().any(|vk| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0) }
     }
 
-    fn wait_for_modifiers_released(timeout: Duration) {
+    fn wait_for_modifiers_released(target: HWND, timeout: Duration) -> Result<(), AutoTypeError> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
+            ensure_foreground(target)?;
             if !any_modifier_pressed() {
-                return;
+                return Ok(());
             }
             thread::sleep(Duration::from_millis(20));
         }
+        ensure_foreground(target)?;
+        if any_modifier_pressed() {
+            return Err(AutoTypeError::ModifiersHeld);
+        }
+        Ok(())
     }
 
     fn send_vk(vk: VIRTUAL_KEY) -> Result<(), AutoTypeError> {
@@ -487,41 +649,69 @@ mod win_impl {
         Ok(())
     }
 
-    fn send_unicode_unit(unit: u16) -> Result<(), AutoTypeError> {
-        let inputs = [
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(0),
-                        wScan: unit,
-                        dwFlags: KEYEVENTF_UNICODE,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
+    /// Sends a single Unicode scalar value. Non-BMP characters (emojis, supplementary scripts)
+    /// are sent as an atomic 4-input UTF-16 surrogate pair batch `[high_down, low_down, high_up, low_up]`.
+    fn send_unicode_char(ch: char) -> Result<(), AutoTypeError> {
+        let mut utf16 = [0u16; 2];
+        let units = ch.encode_utf16(&mut utf16);
+        let mk_unicode = |scan: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: scan,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
                 },
             },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(0),
-                        wScan: unit,
-                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-        ];
-        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-        if sent != inputs.len() as u32 {
-            return Err(AutoTypeError::InputBlockedByUipi);
+        };
+        if units.len() == 1 {
+            let inputs = [
+                mk_unicode(units[0], KEYEVENTF_UNICODE),
+                mk_unicode(units[0], KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ];
+            let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+            if sent != inputs.len() as u32 {
+                return Err(AutoTypeError::InputBlockedByUipi);
+            }
+        } else {
+            let inputs = [
+                mk_unicode(units[0], KEYEVENTF_UNICODE),
+                mk_unicode(units[1], KEYEVENTF_UNICODE),
+                mk_unicode(units[0], KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                mk_unicode(units[1], KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ];
+            let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+            if sent != inputs.len() as u32 {
+                return Err(AutoTypeError::InputBlockedByUipi);
+            }
+        }
+        Ok(())
+    }
+
+    fn send_text_checked(target: HWND, text: &str, delay: Duration) -> Result<(), AutoTypeError> {
+        for ch in text.chars() {
+            ensure_foreground(target)?;
+            send_unicode_char(ch)?;
+            thread::sleep(delay);
         }
         Ok(())
     }
 
     fn send_ctrl_v() -> Result<(), AutoTypeError> {
+        let ctrl_up = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_CONTROL,
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
         let inputs = [
             INPUT {
                 r#type: INPUT_KEYBOARD,
@@ -559,21 +749,15 @@ mod win_impl {
                     },
                 },
             },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_CONTROL,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
+            ctrl_up,
         ];
         let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
         if sent != inputs.len() as u32 {
+            // If VK_CONTROL down was already injected, release it explicitly so Ctrl doesn't stick system-wide
+            if sent > 0 {
+                let release = [ctrl_up];
+                let _ = unsafe { SendInput(&release, size_of::<INPUT>() as i32) };
+            }
             return Err(AutoTypeError::InputBlockedByUipi);
         }
         Ok(())
@@ -613,45 +797,70 @@ mod win_impl {
             return Err(AutoTypeError::FocusBlockedByUipi);
         }
 
-        // Wait until physical Ctrl/Alt/Shift/Win keys are released so we never fire browser hotkeys
-        wait_for_modifiers_released(Duration::from_millis(2500));
+        // Wait until physical Ctrl/Alt/Shift/Win keys are released; abort if still held after timeout
+        wait_for_modifiers_released(target, Duration::from_millis(2500))?;
         thread::sleep(Duration::from_millis(40));
+        ensure_foreground(target)?;
 
         let delay = Duration::from_millis(inter_key_delay_ms.clamp(5, 200));
 
         for action in actions {
+            ensure_foreground(target)?;
             match action {
                 ResolvedAction::Text(text) => {
+                    send_text_checked(target, text, delay)?;
+                }
+                ResolvedAction::Password(text) => {
                     if obfuscate && text.chars().count() >= 6 {
                         let segments = split_for_two_channel(text);
                         for (use_clipboard, seg) in segments {
+                            ensure_foreground(target)?;
                             if use_clipboard {
-                                if copy_secret_to_clipboard(seg, 5).is_ok() {
+                                if copy_secret_to_clipboard(seg.clone(), 5).is_ok() {
                                     thread::sleep(Duration::from_millis(25));
+                                    if let Err(e) = ensure_foreground(target) {
+                                        clear_clipboard_if_owned();
+                                        return Err(e);
+                                    }
+                                    if any_modifier_pressed() {
+                                        clear_clipboard_if_owned();
+                                        return Err(AutoTypeError::ModifiersHeld);
+                                    }
                                     let paste_res = send_ctrl_v();
-                                    thread::sleep(Duration::from_millis(35));
+                                    // Give slow Chromium/Firefox/Electron renderers time to process Ctrl+V before wipe
+                                    thread::sleep(Duration::from_millis(90));
                                     clear_clipboard_if_owned();
                                     paste_res?;
+                                } else {
+                                    // Never silently drop a password segment if Windows clipboard is temporarily busy
+                                    send_text_checked(target, &seg, delay)?;
                                 }
                             } else {
-                                for unit in seg.encode_utf16() {
-                                    send_unicode_unit(unit)?;
-                                    thread::sleep(delay);
-                                }
+                                send_text_checked(target, &seg, delay)?;
                             }
                         }
                     } else {
-                        for unit in text.encode_utf16() {
-                            send_unicode_unit(unit)?;
-                            thread::sleep(delay);
-                        }
+                        send_text_checked(target, text, delay)?;
                     }
                 }
+                ResolvedAction::Totp(secret_or_uri) => {
+                    // Compute lazily right before typing so earlier {DELAY} steps never expire the code
+                    let info = compute_item_totp(secret_or_uri)
+                        .map_err(|e| AutoTypeError::TotpFailed(e.to_string()))?;
+                    let code = Zeroizing::new(info.code);
+                    send_text_checked(target, &code, delay)?;
+                }
                 ResolvedAction::Tab => {
+                    if any_modifier_pressed() {
+                        return Err(AutoTypeError::ModifiersHeld);
+                    }
                     send_vk(VK_TAB)?;
                     thread::sleep(delay);
                 }
                 ResolvedAction::Enter => {
+                    if any_modifier_pressed() {
+                        return Err(AutoTypeError::ModifiersHeld);
+                    }
                     send_vk(VK_RETURN)?;
                     thread::sleep(delay);
                 }
@@ -660,7 +869,13 @@ mod win_impl {
                     thread::sleep(delay);
                 }
                 ResolvedAction::DelayMs(ms) => {
-                    thread::sleep(Duration::from_millis((*ms).min(MAX_DELAY_MS)));
+                    let mut remaining = (*ms).min(MAX_DELAY_MS);
+                    while remaining > 0 {
+                        let step = remaining.min(50);
+                        thread::sleep(Duration::from_millis(step));
+                        remaining -= step;
+                        ensure_foreground(target)?;
+                    }
                 }
             }
         }
@@ -676,6 +891,18 @@ pub fn capture_foreground_window() -> Option<CapturedWindow> {
     }
     #[cfg(not(windows))]
     {
+        None
+    }
+}
+
+pub fn capture_external_foreground_window(exclude_pid: u32) -> Option<CapturedWindow> {
+    #[cfg(windows)]
+    {
+        win_impl::capture_foreground_window_excluding_pid(Some(exclude_pid))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exclude_pid;
         None
     }
 }

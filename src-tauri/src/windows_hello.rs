@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::crypto::{sha256_bytes, SecretKey256, KEY_LEN};
+use crate::crypto::{sha256_bytes, SecretKey256};
+use crate::pin_unlock::normalize_vault_path_key;
 
-pub const HELLO_FILE_MAGIC: &str = "IRONVAULT_HELLO_V1";
-const DPAPI_ENTROPY: &[u8] = b"IronVault-WindowsHello-DPAPI-Entropy-v1";
+pub const HELLO_FILE_MAGIC_V1: &str = "IRONVAULT_HELLO_V1";
+pub const HELLO_FILE_MAGIC: &str = "IRONVAULT_HELLO_V2";
+const DPAPI_ENTROPY_V1: &[u8] = b"IronVault-WindowsHello-DPAPI-Entropy-v1";
+const DPAPI_ENTROPY_V2_PREFIX: &[u8] = b"IronVault-WindowsHello-DPAPI-Entropy-v2|";
 
 #[derive(Debug, Error)]
 pub enum HelloError {
@@ -63,21 +66,37 @@ pub struct HelloDiskFile {
 struct HelloSecretPayload {
     vault_path_sha256: String,
     kdf_salt_b64: String,
+    #[serde(default)]
+    #[zeroize(skip)]
+    require_master_on_launch: Option<bool>,
     master_key_b64: String,
     keyfile_hash_b64: Option<String>,
 }
 
 pub fn hello_blob_path_for(vault_path: &Path) -> PathBuf {
+    let stem = vault_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("personal");
+    let parent = vault_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    parent.join(format!("{}.hello.bin", stem))
+}
+
+fn legacy_hello_blob_path_for(vault_path: &Path) -> PathBuf {
     vault_path
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.join("hello.bin"))
         .unwrap_or_else(|| PathBuf::from(".").join("hello.bin"))
 }
 
 fn hash_vault_path(vault_path: &Path) -> String {
-    let norm = vault_path
-        .to_string_lossy()
-        .to_ascii_lowercase();
+    let norm = normalize_vault_path_key(vault_path);
     let digest = sha256_bytes(norm.as_bytes());
     let mut out = String::with_capacity(64);
     for b in digest {
@@ -87,18 +106,38 @@ fn hash_vault_path(vault_path: &Path) -> String {
     out
 }
 
+fn derive_hello_v2_entropy(
+    vault_path_sha256: &str,
+    kdf_salt_b64: &str,
+    require_master_on_launch: bool,
+) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(200);
+    buf.extend_from_slice(DPAPI_ENTROPY_V2_PREFIX);
+    buf.extend_from_slice(HELLO_FILE_MAGIC.as_bytes());
+    buf.push(b'|');
+    buf.extend_from_slice(vault_path_sha256.as_bytes());
+    buf.push(b'|');
+    buf.extend_from_slice(kdf_salt_b64.as_bytes());
+    buf.push(b'|');
+    buf.push(if require_master_on_launch { b'1' } else { b'0' });
+    sha256_bytes(&buf)
+}
+
 #[cfg(windows)]
 mod win_impl {
     use super::*;
+    use std::ffi::c_void;
     use std::ptr;
-    use windows::core::{HSTRING, PCWSTR};
+    use windows::core::{factory, HSTRING, PCWSTR};
+    use windows::Foundation::IAsyncOperation;
     use windows::Security::Credentials::UI::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Foundation::{LocalFree, HLOCAL, HWND};
     use windows::Win32::Security::Cryptography::{
         CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
+    use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 
     pub fn check_availability() -> HelloAvailabilityInfo {
         let op = match UserConsentVerifier::CheckAvailabilityAsync() {
@@ -160,10 +199,26 @@ mod win_impl {
         }
     }
 
-    pub fn request_verification(prompt_message: &str) -> Result<(), HelloError> {
+    pub fn request_verification(
+        hwnd_raw: Option<isize>,
+        prompt_message: &str,
+    ) -> Result<(), HelloError> {
         let msg = HSTRING::from(prompt_message);
-        let op = UserConsentVerifier::RequestVerificationAsync(&msg)
-            .map_err(|e| HelloError::Unavailable(e.to_string()))?;
+        let op: IAsyncOperation<UserConsentVerificationResult> = if let Some(raw) =
+            hwnd_raw.filter(|&h| h != 0)
+        {
+            match factory::<UserConsentVerifier, IUserConsentVerifierInterop>() {
+                Ok(interop) => unsafe {
+                    interop.RequestVerificationForWindowAsync(HWND(raw as *mut c_void), &msg)
+                }
+                .map_err(|e| HelloError::Unavailable(e.to_string()))?,
+                Err(_) => UserConsentVerifier::RequestVerificationAsync(&msg)
+                    .map_err(|e| HelloError::Unavailable(e.to_string()))?,
+            }
+        } else {
+            UserConsentVerifier::RequestVerificationAsync(&msg)
+                .map_err(|e| HelloError::Unavailable(e.to_string()))?
+        };
         let res = op
             .get()
             .map_err(|e| HelloError::VerificationFailed(e.to_string()))?;
@@ -194,14 +249,14 @@ mod win_impl {
         }
     }
 
-    pub fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, HelloError> {
-        let mut data_in = CRYPT_INTEGER_BLOB {
+    pub fn dpapi_protect(plaintext: &[u8], entropy_bytes: &[u8]) -> Result<Vec<u8>, HelloError> {
+        let data_in = CRYPT_INTEGER_BLOB {
             cbData: plaintext.len() as u32,
             pbData: plaintext.as_ptr() as *mut u8,
         };
-        let mut entropy = CRYPT_INTEGER_BLOB {
-            cbData: DPAPI_ENTROPY.len() as u32,
-            pbData: DPAPI_ENTROPY.as_ptr() as *mut u8,
+        let entropy = CRYPT_INTEGER_BLOB {
+            cbData: entropy_bytes.len() as u32,
+            pbData: entropy_bytes.as_ptr() as *mut u8,
         };
         let mut data_out = CRYPT_INTEGER_BLOB {
             cbData: 0,
@@ -210,9 +265,9 @@ mod win_impl {
 
         unsafe {
             CryptProtectData(
-                &mut data_in,
+                &data_in,
                 PCWSTR::null(),
-                Some(&mut entropy),
+                Some(&entropy),
                 None,
                 None,
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -230,14 +285,17 @@ mod win_impl {
         }
     }
 
-    pub fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, HelloError> {
-        let mut data_in = CRYPT_INTEGER_BLOB {
+    pub fn dpapi_unprotect(
+        ciphertext: &[u8],
+        entropy_bytes: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, HelloError> {
+        let data_in = CRYPT_INTEGER_BLOB {
             cbData: ciphertext.len() as u32,
             pbData: ciphertext.as_ptr() as *mut u8,
         };
-        let mut entropy = CRYPT_INTEGER_BLOB {
-            cbData: DPAPI_ENTROPY.len() as u32,
-            pbData: DPAPI_ENTROPY.as_ptr() as *mut u8,
+        let entropy = CRYPT_INTEGER_BLOB {
+            cbData: entropy_bytes.len() as u32,
+            pbData: entropy_bytes.as_ptr() as *mut u8,
         };
         let mut data_out = CRYPT_INTEGER_BLOB {
             cbData: 0,
@@ -246,9 +304,9 @@ mod win_impl {
 
         unsafe {
             CryptUnprotectData(
-                &mut data_in,
+                &data_in,
                 None,
-                Some(&mut entropy),
+                Some(&entropy),
                 None,
                 None,
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -285,35 +343,75 @@ pub fn check_windows_hello_availability() -> HelloAvailabilityInfo {
 }
 
 pub fn request_windows_hello_verification(prompt_message: &str) -> Result<(), HelloError> {
+    request_windows_hello_verification_for_window(None, prompt_message)
+}
+
+pub fn request_windows_hello_verification_for_window(
+    hwnd_raw: Option<isize>,
+    prompt_message: &str,
+) -> Result<(), HelloError> {
     #[cfg(windows)]
     {
-        win_impl::request_verification(prompt_message)
+        win_impl::request_verification(hwnd_raw, prompt_message)
     }
     #[cfg(not(windows))]
     {
-        let _ = prompt_message;
+        let _ = (hwnd_raw, prompt_message);
         Err(HelloError::Unavailable(
             "Windows Hello is only supported on Windows".into(),
         ))
     }
 }
 
-/// Reads the non-secret metadata wrapper from `hello.bin` if it exists and matches `vault_path`.
+/// Reads the non-secret metadata wrapper from `<stem>.hello.bin` (or legacy `hello.bin`) if it matches `vault_path`.
 pub fn read_hello_disk_file(vault_path: &Path) -> Option<HelloDiskFile> {
-    let p = hello_blob_path_for(vault_path);
-    let raw = fs::read(&p).ok()?;
-    let disk: HelloDiskFile = serde_json::from_slice(&raw).ok()?;
-    if disk.magic != HELLO_FILE_MAGIC {
-        return None;
+    let primary = hello_blob_path_for(vault_path);
+    let legacy = legacy_hello_blob_path_for(vault_path);
+    let candidates = if primary == legacy {
+        vec![primary]
+    } else {
+        vec![primary, legacy]
+    };
+    let expected_hash = hash_vault_path(vault_path);
+    for p in candidates {
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read(&p) else {
+            continue;
+        };
+        let Ok(disk) = serde_json::from_slice::<HelloDiskFile>(&raw) else {
+            continue;
+        };
+        if disk.magic != HELLO_FILE_MAGIC && disk.magic != HELLO_FILE_MAGIC_V1 {
+            continue;
+        }
+        if disk.vault_path_sha256 != expected_hash {
+            continue;
+        }
+        return Some(disk);
     }
-    if disk.vault_path_sha256 != hash_vault_path(vault_path) {
-        return None;
+    None
+}
+
+pub fn read_hello_disk_file_for_salt(
+    vault_path: &Path,
+    expected_salt_b64: Option<&str>,
+) -> Option<HelloDiskFile> {
+    let disk = read_hello_disk_file(vault_path)?;
+    if let Some(salt) = expected_salt_b64 {
+        if disk.kdf_salt_b64 != salt {
+            return None;
+        }
     }
     Some(disk)
 }
 
-/// Encrypts `master_key` (+ optional `keyfile_hash`) with Windows DPAPI scoped to the current
-/// Windows user and atomically writes `hello.bin` beside the active vault file.
+/// Encrypts `master_key` (+ optional `keyfile_hash` and authenticated `require_master_on_launch`)
+/// with Windows DPAPI using canonical-header-bound dynamic entropy and writes `<stem>.hello.bin` atomically.
 pub fn save_hello_blob(
     vault_path: &Path,
     kdf_salt_b64: &str,
@@ -327,13 +425,15 @@ pub fn save_hello_blob(
         let secret = HelloSecretPayload {
             vault_path_sha256: vp_hash.clone(),
             kdf_salt_b64: kdf_salt_b64.to_string(),
+            require_master_on_launch: Some(require_master_on_launch),
             master_key_b64: B64.encode(master_key.expose()),
             keyfile_hash_b64: keyfile_hash.map(|k| B64.encode(k.expose())),
         };
         let plain_json = Zeroizing::new(
             serde_json::to_vec(&secret).map_err(|_| HelloError::InvalidFormat)?,
         );
-        let dpapi_ct = win_impl::dpapi_protect(&plain_json)?;
+        let entropy = derive_hello_v2_entropy(&vp_hash, kdf_salt_b64, require_master_on_launch);
+        let dpapi_ct = win_impl::dpapi_protect(&plain_json, &entropy)?;
 
         let disk = HelloDiskFile {
             magic: HELLO_FILE_MAGIC.to_string(),
@@ -344,21 +444,40 @@ pub fn save_hello_blob(
         };
         let bytes = serde_json::to_vec_pretty(&disk).map_err(|_| HelloError::InvalidFormat)?;
         let dest = hello_blob_path_for(vault_path);
-        if let Some(parent) = dest.parent() {
+        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
-        let tmp = PathBuf::from(format!("{}.tmp", dest.display()));
-        {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
+        if let Ok(meta) = fs::symlink_metadata(&dest) {
+            if meta.file_type().is_symlink() {
+                return Err(HelloError::InvalidFormat);
+            }
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                fs::set_permissions(&dest, perms)?;
+            }
         }
-        fs::rename(&tmp, &dest)?;
-        Ok(())
+        let mut tmp_os = dest.as_os_str().to_os_string();
+        tmp_os.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+        let tmp = PathBuf::from(tmp_os);
+        let res = (|| -> Result<(), HelloError> {
+            {
+                let mut f = OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&tmp)?;
+                f.write_all(&bytes)?;
+                f.sync_all()?;
+            }
+            fs::rename(&tmp, &dest)?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        res
     }
     #[cfg(not(windows))]
     {
@@ -375,8 +494,9 @@ pub fn save_hello_blob(
     }
 }
 
-/// Unwraps `hello.bin` via Windows DPAPI and verifies vault path + KDF salt binding.
-/// Caller MUST have already verified the user via `request_windows_hello_verification`!
+/// Unwraps `<stem>.hello.bin` via Windows DPAPI and verifies vault path, KDF salt, and
+/// authenticated `require_master_on_launch` binding.
+/// Caller MUST have already verified the user via `request_windows_hello_verification_for_window`!
 pub fn unwrap_hello_blob(
     vault_path: &Path,
     expected_kdf_salt_b64: &str,
@@ -390,36 +510,43 @@ pub fn unwrap_hello_blob(
         let ct = B64
             .decode(&disk.dpapi_blob_b64)
             .map_err(|_| HelloError::InvalidFormat)?;
-        let plain = win_impl::dpapi_unprotect(&ct)?;
+        let expected_hash = hash_vault_path(vault_path);
+        let plain = if disk.magic == HELLO_FILE_MAGIC {
+            let entropy = derive_hello_v2_entropy(
+                &expected_hash,
+                expected_kdf_salt_b64,
+                disk.require_master_on_launch,
+            );
+            win_impl::dpapi_unprotect(&ct, &entropy)?
+        } else {
+            // Backward-compatible V1 unwrap (still cross-checked against encrypted VaultPayload settings in auth.rs)
+            win_impl::dpapi_unprotect(&ct, DPAPI_ENTROPY_V1)?
+        };
         let secret: HelloSecretPayload =
             serde_json::from_slice(&plain).map_err(|_| HelloError::InvalidFormat)?;
 
-        if secret.vault_path_sha256 != hash_vault_path(vault_path)
+        if secret.vault_path_sha256 != expected_hash
             || secret.kdf_salt_b64 != expected_kdf_salt_b64
         {
             return Err(HelloError::VaultMismatch);
+        }
+        if let Some(auth_req) = secret.require_master_on_launch {
+            if auth_req != disk.require_master_on_launch {
+                return Err(HelloError::DpapiUnprotectFailed);
+            }
         }
 
         let mk_raw = Zeroizing::new(
             B64.decode(&secret.master_key_b64)
                 .map_err(|_| HelloError::InvalidFormat)?,
         );
-        if mk_raw.len() != KEY_LEN {
-            return Err(HelloError::InvalidFormat);
-        }
-        let mut mk_arr = [0u8; KEY_LEN];
-        mk_arr.copy_from_slice(&mk_raw);
-        let master_key = SecretKey256::from_bytes(mk_arr);
+        let master_key =
+            SecretKey256::from_slice(&mk_raw).map_err(|_| HelloError::InvalidFormat)?;
 
         let kf_hash = match &secret.keyfile_hash_b64 {
             Some(b64) => {
                 let raw = Zeroizing::new(B64.decode(b64).map_err(|_| HelloError::InvalidFormat)?);
-                if raw.len() != KEY_LEN {
-                    return Err(HelloError::InvalidFormat);
-                }
-                let mut arr = [0u8; KEY_LEN];
-                arr.copy_from_slice(&raw);
-                Some(SecretKey256::from_bytes(arr))
+                Some(SecretKey256::from_slice(&raw).map_err(|_| HelloError::InvalidFormat)?)
             }
             None => None,
         };
@@ -435,10 +562,36 @@ pub fn unwrap_hello_blob(
     }
 }
 
-/// Securely removes `hello.bin` if present.
+fn remove_hello_file_safe(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(path);
+            return;
+        }
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    let _ = fs::remove_file(path);
+}
+
+/// Securely removes `<stem>.hello.bin` (and legacy `hello.bin` if it belongs to `vault_path`).
 pub fn delete_hello_blob(vault_path: &Path) {
     let p = hello_blob_path_for(vault_path);
-    let _ = fs::remove_file(p);
+    remove_hello_file_safe(&p);
+    let legacy = legacy_hello_blob_path_for(vault_path);
+    if legacy != p {
+        if let Ok(raw) = fs::read(&legacy) {
+            if let Ok(disk) = serde_json::from_slice::<HelloDiskFile>(&raw) {
+                if disk.vault_path_sha256 == hash_vault_path(vault_path) {
+                    remove_hello_file_safe(&legacy);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
