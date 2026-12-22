@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: aneeq814.KeyAnvil
+PackageVersion: 1.2.0
+PackageLocale: en-US
+Publisher: Muhammad Aneeq Khan
+PublisherUrl: https://github.com/aneeq814
+PublisherSupportUrl: https://github.com/aneeq814/IronVault-Password-Manager/issues
+Author: Muhammad Aneeq Khan
+PackageName: KeyAnvil
+PackageUrl: https://aneeq814.github.io/IronVault-Password-Manager/
+License: MIT
+LicenseUrl: https://github.com/aneeq814/IronVault-Password-Manager/blob/main/LICENSE
+Copyright: Copyright (c) Muhammad Aneeq Khan
+ShortDescription: Hardened, 100% offline open-source desktop password manager for Windows built with Rust and Tauri v2.
+Description: >-
+  KeyAnvil (formerly IronVault) is a hardened, 100% offline desktop password manager for Windows
+  built with Rust, Tauri v2, and React. It features Argon2id + AES-256-GCM encryption, memory
+  zeroization, Windows Hello unlock, Anti-Screen-Capture shielding, a live TOTP authenticator with
+  offline QR scanning, an encrypted photos and videos vault, Global Auto-Type, and an offline
+  browser extension communicating over owner-scoped Windows Named Pipes.
+Moniker: keyanvil
+Tags:
+  - password-manager
+  - offline
+  - security
+  - privacy
+  - encryption
+  - aes-256-gcm
+  - argon2id
+  - totp
+  - 2fa
+  - vault
+  - rust
+  - tauri
+  - open-source
+ReleaseNotesUrl: https://github.com/aneeq814/IronVault-Password-Manager/releases/tag/v1.2.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

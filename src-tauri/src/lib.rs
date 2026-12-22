@@ -465,14 +465,14 @@ pub fn run() {
             );
 
             // 3. Build Windows System Tray with Open / Lock Now / Quit
-            let open_i = MenuItem::with_id(app, "tray_open", "Open IronVault", true, None::<&str>)?;
+            let open_i = MenuItem::with_id(app, "tray_open", "Open KeyAnvil", true, None::<&str>)?;
             let lock_i = MenuItem::with_id(app, "tray_lock", "Lock Now", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "tray_quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_i, &lock_i, &quit_i])?;
 
             let tray_vault = Arc::clone(&vault_for_setup);
             let mut tray_builder = TrayIconBuilder::with_id("ironvault-tray")
-                .tooltip("IronVault — Offline Password Manager")
+                .tooltip("KeyAnvil — Offline Password Manager")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "IronVault — Offline Password Manager",
+  "name": "KeyAnvil — Offline Password Manager",
   "version": "1.2.0",
-  "description": "100% offline password, card, identity & 2FA autofill connected to local IronVault desktop via Windows Native Messaging.",
+  "description": "100% offline password, card, identity & 2FA autofill connected to local KeyAnvil desktop via Windows Native Messaging.",
   "browser_specific_settings": {
     "gecko": {
       "id": "ironvault-browser@ironvault.local",
@@ -14,7 +14,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "IronVault (Offline)",
+    "default_title": "KeyAnvil (Offline)",
     "default_popup": "popup.html",
     "default_icon": {
       "32": "icons/icon32.png",

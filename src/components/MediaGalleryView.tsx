@@ -708,7 +708,7 @@ export function MediaGalleryView({
         <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-cyan-400 bg-zinc-950/90 backdrop-blur-sm">
           <Upload className="h-10 w-10 text-cyan-400 mb-3" />
           <p className="text-base font-semibold text-zinc-100">
-            Drop Photos & Videos to Encrypt into IronVault
+            Drop Photos & Videos to Encrypt into KeyAnvil
           </p>
           <p className="mt-1 text-xs text-zinc-400">
             {deleteOriginals
@@ -745,7 +745,7 @@ export function MediaGalleryView({
                   ? "border-amber-500/50 bg-amber-500/10 text-amber-300"
                   : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
               }`}
-              title="If checked, IronVault deletes the original unencrypted source file only after verifying the encrypted copy is saved."
+              title="If checked, KeyAnvil deletes the original unencrypted source file only after verifying the encrypted copy is saved."
             >
               <input
                 type="checkbox"

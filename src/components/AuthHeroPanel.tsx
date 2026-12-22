@@ -25,7 +25,7 @@ export function AuthHeroPanel({ mode }: AuthHeroPanelProps) {
       {/* Subtle ambient background image */}
       <img
         src={heroImg}
-        alt="IronVault Security Shield"
+        alt="KeyAnvil Security Shield"
         className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-95 select-none"
       />
       {/* Top & bottom dark gradient vignettes for crisp text legibility */}
@@ -45,7 +45,7 @@ export function AuthHeroPanel({ mode }: AuthHeroPanelProps) {
           </div>
           <div>
             <div className="text-sm font-semibold tracking-tight text-zinc-100">
-              IronVault
+              KeyAnvil
             </div>
             <div className="text-[10px] text-zinc-400">
               Personal Offline Edition

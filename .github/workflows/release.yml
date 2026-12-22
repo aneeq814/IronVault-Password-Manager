@@ -13,6 +13,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-windows-installer:
@@ -47,7 +49,7 @@ jobs:
       - name: Build Windows NSIS installer
         run: npm run tauri build
 
-      - name: Package Browser Extension ZIP & Generate SHA256SUMS.txt
+      - name: Package Browser Extensions & Generate SHA256SUMS.txt
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -56,8 +58,17 @@ jobs:
           if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$') {
             throw "Invalid release tag format: $tag"
           }
-          $extZip = "IronVault-Browser-Extension-$tag.zip"
+          $extZip = "KeyAnvil-Browser-Extension-$tag.zip"
           Compress-Archive -Path "browser-extension\*" -DestinationPath $extZip -Force
+
+          # Build Firefox-ready AMO package with manifest.firefox.json promoted to manifest.json
+          $ffStage = Join-Path $env:RUNNER_TEMP "keyanvil-firefox-$tag"
+          if (Test-Path $ffStage) { Remove-Item $ffStage -Recurse -Force }
+          Copy-Item -Path "browser-extension" -Destination $ffStage -Recurse
+          Move-Item -Path (Join-Path $ffStage "manifest.firefox.json") -Destination (Join-Path $ffStage "manifest.json") -Force
+          $ffZip = "KeyAnvil-Browser-Extension-Firefox-$tag.zip"
+          Compress-Archive -Path "$ffStage\*" -DestinationPath $ffZip -Force
+
           $installers = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe")
           if ($installers.Count -ne 1) {
             throw "Expected exactly 1 NSIS setup installer, found $($installers.Count)"
@@ -65,13 +76,23 @@ jobs:
           $installer = $installers[0]
           $hExe = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
           $hZip = (Get-FileHash $extZip -Algorithm SHA256).Hash.ToLower()
-          $lfContent = "$hExe  $($installer.Name)`n$hZip  $extZip`n"
+          $hFfZip = (Get-FileHash $ffZip -Algorithm SHA256).Hash.ToLower()
+          $lfContent = "$hExe  $($installer.Name)`n$hZip  $extZip`n$hFfZip  $ffZip`n"
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "SHA256SUMS.txt"), $lfContent, [System.Text.UTF8Encoding]::new($false))
           "INSTALLER_PATH=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "EXT_ZIP_PATH=$extZip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "FF_ZIP_PATH=$ffZip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-Content "SHA256SUMS.txt"
 
-      - name: Publish installer, browser extension & checksums to GitHub Release
+      - name: Generate GitHub Build Provenance Attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ env.INSTALLER_PATH }}
+            ${{ env.EXT_ZIP_PATH }}
+            ${{ env.FF_ZIP_PATH }}
+
+      - name: Publish installer, browser extensions & checksums to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
@@ -79,4 +100,25 @@ jobs:
           files: |
             ${{ env.INSTALLER_PATH }}
             ${{ env.EXT_ZIP_PATH }}
+            ${{ env.FF_ZIP_PATH }}
             SHA256SUMS.txt
+
+      - name: Check if WinGet publishing token is configured
+        id: winget_check
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Publish updated manifest to WinGet
+        if: steps.winget_check.outputs.enabled == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: aneeq814.KeyAnvil
+          installers-regex: '-setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

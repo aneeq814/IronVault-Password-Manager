@@ -328,7 +328,7 @@ function disconnectSession(session, reasonMsg) {
     w.resolve({
       ok: false,
       error: "NATIVE_HOST_DISCONNECTED",
-      message: reasonMsg || "Disconnected from IronVault native host.",
+      message: reasonMsg || "Disconnected from KeyAnvil native host.",
     });
   }
 }
@@ -358,7 +358,7 @@ function ensurePortSession() {
     if (activePortSession !== session) return;
     const errMsg =
       (ext.runtime.lastError && ext.runtime.lastError.message) ||
-      "IronVault native messaging host is not registered or IronVault is not running.";
+      "KeyAnvil native messaging host is not registered or KeyAnvil is not running.";
     disconnectSession(session, errMsg);
   });
 
@@ -389,11 +389,11 @@ function sendNativeRaw(payload, timeoutMs = 8000, expectedRequestId = null) {
     waiter.timer = setTimeout(() => {
       const idx = session.queue.indexOf(waiter);
       if (idx >= 0) session.queue.splice(idx, 1);
-      disconnectSession(session, "Timed out waiting for IronVault desktop response.");
+      disconnectSession(session, "Timed out waiting for KeyAnvil desktop response.");
       resolve({
         ok: false,
         error: "TIMEOUT",
-        message: "Timed out waiting for IronVault desktop response.",
+        message: "Timed out waiting for KeyAnvil desktop response.",
       });
     }, timeoutMs);
 
@@ -417,7 +417,7 @@ function sendNativeRaw(payload, timeoutMs = 8000, expectedRequestId = null) {
 async function sendEncryptedAction(innerPayload) {
   const pairing = await getStoredPairing();
   if (!pairing || !pairing.client_id || !pairing.shared_key_b64) {
-    return { ok: false, error: "UNPAIRED_CLIENT", message: "Extension is not paired with IronVault." };
+    return { ok: false, error: "UNPAIRED_CLIENT", message: "Extension is not paired with KeyAnvil." };
   }
 
   let encryptedReq;
@@ -439,7 +439,7 @@ async function sendEncryptedAction(innerPayload) {
   const rawResp = await sendNativeRaw(envelope, 8000, requestId);
 
   if (!rawResp) {
-    return { ok: false, error: "EMPTY_RESPONSE", message: "No response received from IronVault." };
+    return { ok: false, error: "EMPTY_RESPONSE", message: "No response received from KeyAnvil." };
   }
 
   // Strictly reject unauthenticated plaintext success responses (anti-downgrade).
@@ -467,7 +467,7 @@ async function sendEncryptedAction(innerPayload) {
     return {
       ok: false,
       error: "DECRYPT_FAILED",
-      message: "Failed to verify encrypted response from IronVault: " + String(e),
+      message: "Failed to verify encrypted response from KeyAnvil: " + String(e),
     };
   }
 }
@@ -481,7 +481,7 @@ async function getBridgeOverview(tabUrl) {
       error: (ping && ping.error) || "IRONVAULT_NOT_RUNNING",
       message:
         (ping && ping.message) ||
-        "IronVault desktop is not running or Native Messaging hosts are not registered yet.",
+        "KeyAnvil desktop is not running or Native Messaging hosts are not registered yet.",
     };
   }
   if (ping.locked) {
@@ -523,15 +523,15 @@ async function getBridgeOverview(tabUrl) {
         error: statusResp.error,
         message:
           statusResp.error === "UNPAIRED_CLIENT"
-            ? "This browser extension is no longer paired with the active IronVault (revoked or vault restored). Click Reset & Re-Pair to establish a fresh encrypted session."
-            : statusResp.message || "Encrypted session mismatch with IronVault.",
+            ? "This browser extension is no longer paired with the active KeyAnvil vault (revoked or vault restored). Click Reset & Re-Pair to establish a fresh encrypted session."
+            : statusResp.message || "Encrypted session mismatch with KeyAnvil.",
       };
     }
     return {
       ok: false,
       state: "error",
       error: (statusResp && statusResp.error) || "UNKNOWN",
-      message: (statusResp && statusResp.message) || "Failed to communicate with IronVault.",
+      message: (statusResp && statusResp.message) || "Failed to communicate with KeyAnvil.",
     };
   }
 
@@ -829,7 +829,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return {
         ok: false,
         error: "UNAUTHORIZED_SENDER",
-        message: "This action can only be initiated from the IronVault extension popup.",
+        message: "This action can only be initiated from the KeyAnvil extension popup.",
       };
     }
 
@@ -860,7 +860,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case "start_pairing": {
         const browserName = detectBrowserName();
-        const label = `${browserName.charAt(0).toUpperCase() + browserName.slice(1)} — IronVault Extension`;
+        const label = `${browserName.charAt(0).toUpperCase() + browserName.slice(1)} — KeyAnvil Extension`;
         const resp = await sendNativeRaw({
           op: "pair_request",
           client_name: label,

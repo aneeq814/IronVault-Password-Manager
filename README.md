@@ -1,25 +1,34 @@
-# IronVault Password Manager
+# KeyAnvil Password Manager
 
 [![CI](https://github.com/aneeq814/IronVault-Password-Manager/actions/workflows/ci.yml/badge.svg)](https://github.com/aneeq814/IronVault-Password-Manager/actions/workflows/ci.yml)
-[![Website](https://img.shields.io/badge/Website-IronVault_Docs-06b6d4.svg)](https://aneeq814.github.io/IronVault-Password-Manager/)
+[![Website](https://img.shields.io/badge/Website-KeyAnvil_Docs-06b6d4.svg)](https://aneeq814.github.io/IronVault-Password-Manager/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
 [![100% Offline](https://img.shields.io/badge/Network-100%25_Offline-emerald.svg)](SECURITY.md)
 
-A hardened, 100% offline desktop password manager for Windows built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, and **Tailwind CSS**.
+A hardened, **100% offline desktop password manager for Windows** *(formerly IronVault)* built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, and **Tailwind CSS** — combining passwords, live TOTP 2FA with offline QR scanning, an encrypted photos & videos vault, and zero-port Named Pipe browser autofill in a ~2 MB native installer.
 
-## Download
+**Guides & Docs:** [Website](https://aneeq814.github.io/IronVault-Password-Manager/) · [KeyAnvil vs. KeePassXC & Bitwarden](https://aneeq814.github.io/IronVault-Password-Manager/comparison.html) · [Security Architecture](https://aneeq814.github.io/IronVault-Password-Manager/security.html) · [Offline Migration Guide](https://aneeq814.github.io/IronVault-Password-Manager/migration-guide.html)
 
-[![Download IronVault for Windows](https://img.shields.io/badge/Download-IronVault_v1.2.0_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe)
+## Download & Install
+
+[![Download KeyAnvil for Windows](https://img.shields.io/badge/Download-KeyAnvil_v1.2.0_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe)
 
 - **Windows 10/11 (64-bit) Installer:** [IronVault_1.2.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe) (2.05 MB)
 - **Offline Browser Extension (Chrome / Edge / Brave / Firefox):** [IronVault-Browser-Extension-v1.2.0.zip](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault-Browser-Extension-v1.2.0.zip)
-- **All Releases:** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases)
+- **All Releases (Evergreen Latest):** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases/latest)
 - **Installer SHA-256:** `1b4ec353d8b41418c95c7806fe5994f8fb27dbf309347ef520085d647cce3827`
+
+### Install via Scoop (PowerShell)
+```powershell
+scoop install https://raw.githubusercontent.com/aneeq814/IronVault-Password-Manager/main/packaging/scoop/keyanvil.json
+```
+
+*(WinGet manifests for `aneeq814.KeyAnvil` are also maintained in [`packaging/winget/`](packaging/winget/). Future releases also include GitHub Build Provenance Attestations verifiable via `gh attestation verify`.)*
 
 > **Windows SmartScreen Notice:** Because this open-source installer is not yet digitally signed with a commercial Authenticode certificate, Windows may show a blue *"Windows protected your PC"* popup on first run. Verify the SHA-256 checksum above (or build directly from source below), then click **More info → Run anyway** to install.
 
 ### Quick Start
-1. Install and launch **IronVault**, then create your local encrypted vault with a strong **Master Password** (12+ characters).
+1. Install and launch **KeyAnvil**, then create your local encrypted vault with a strong **Master Password** (12+ characters).
 2. Add items via **New** (Logins, Cards, Identities, Secure Notes, Recovery/SSH Keys), scan 2FA QR codes in the **Authenticator** tab, or import existing passwords in **Settings → Import**.
 3. Create regular encrypted backups via **Settings → Create Full Encrypted Backup (`.ivbackup`)**.
 
@@ -28,19 +37,19 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 *(All screenshots below use synthetic demo data — no real accounts or personal files.)*
 
 ### Vault Dashboard & Item Inspector
-![IronVault Vault Dashboard](docs/screenshots/vault-dashboard.png)
+![KeyAnvil Vault Dashboard](docs/screenshots/vault-dashboard.png)
 
 ### Live TOTP Authenticator & Offline QR Scanning
-![IronVault Live TOTP Authenticator](docs/screenshots/authenticator.png)
+![KeyAnvil Live TOTP Authenticator](docs/screenshots/authenticator.png)
 
 ### Encrypted Photos & Videos Vault
-![IronVault Encrypted Media Vault](docs/screenshots/media-vault.png)
+![KeyAnvil Encrypted Media Vault](docs/screenshots/media-vault.png)
 
 ### Offline Health Audit, HIBP Check & Encrypted Access Log
-![IronVault Health Audit and Access Log](docs/screenshots/health-audit.png)
+![KeyAnvil Health Audit and Access Log](docs/screenshots/health-audit.png)
 
 ### Hardened Unlock Screen (Master Password + 2FA + Windows Hello)
-![IronVault Unlock Screen](docs/screenshots/unlock-screen.png)
+![KeyAnvil Unlock Screen](docs/screenshots/unlock-screen.png)
 
 ## Key Features
 
@@ -56,7 +65,7 @@ A hardened, 100% offline desktop password manager for Windows built with **Tauri
 
 ### Windows Security Hardening
 - **Anti-Screen-Capture Shield** (`WDA_EXCLUDEFROMCAPTURE`) enabled by default
-- **Auto-Lock Monitors**: automatically locks on IronVault app-level inactivity, system-wide OS idle timeout, Windows session lock (`Win+L`), user switch, sleep/hibernate, or minimize to tray
+- **Auto-Lock Monitors**: automatically locks on KeyAnvil app-level inactivity, system-wide OS idle timeout, Windows session lock (`Win+L`), user switch, sleep/hibernate, or minimize to tray
 - **Encrypted Local Security & Access Log**: records unlocks, failed unlock attempts, re-prompts, backups, and CSV shred events inside the encrypted vault
 - **Auto-Clearing Clipboard**: automatically clears copied secrets after a configurable timeout (excluded from `Win+V` Clipboard History & Cloud Clipboard)
 - **Strict CSP**: external network connections disabled (local Tauri IPC & encrypted media protocol only) for true offline operation
@@ -131,9 +140,9 @@ npm run tauri build
 
 ## Security & Disclaimer
 
-- **100% Offline Verification:** IronVault compiles with zero HTTP client crates and zero external network calls. You can disconnect your internet or block `ironvault.exe` in Windows Defender Firewall and every feature continues working identically.
-- **No Password Recovery:** IronVault is strictly local and zero-knowledge. If you forget your Master Password (or lose a configured Keyfile), your vault cannot be recovered — always keep regular `.ivbackup` copies.
-- **Audit Status:** IronVault is an independent open-source project and has not undergone a formal third-party cryptographic audit. See [SECURITY.md](SECURITY.md) for security details and vulnerability reporting.
+- **100% Offline Verification:** KeyAnvil compiles with zero HTTP client crates and zero external network calls. You can disconnect your internet or block `ironvault.exe` in Windows Defender Firewall and every feature continues working identically.
+- **No Password Recovery:** KeyAnvil is strictly local and zero-knowledge. If you forget your Master Password (or lose a configured Keyfile), your vault cannot be recovered — always keep regular `.ivbackup` copies.
+- **Audit Status:** KeyAnvil is an independent open-source project and has not undergone a formal third-party cryptographic audit. See [SECURITY.md](SECURITY.md) for security details and vulnerability reporting.
 
 ## License
 

@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
   <!-- Primary SEO Meta Tags -->
-  <title>IronVault Password Manager by aneeq814 — 100% Offline Windows Password Manager</title>
-  <meta name="title" content="IronVault Password Manager by aneeq814 — 100% Offline Windows Password Manager" />
-  <meta name="description" content="IronVault Password Manager by Muhammad Aneeq Khan (aneeq814) is a free, open-source, 100% offline desktop password manager for Windows built with Rust, Tauri v2, React, Argon2id, and AES-256-GCM." />
-  <meta name="keywords" content="IronVault, IronVault Password Manager, IronVault by aneeq814, aneeq814, Muhammad Aneeq Khan, offline password manager, Windows password manager, Rust password manager, Tauri password manager, AES-256-GCM, Argon2id, local password vault, open source password manager" />
+  <title>KeyAnvil — Free 100% Offline Password Manager for Windows (Rust &amp; Tauri)</title>
+  <meta name="title" content="KeyAnvil — Free 100% Offline Password Manager for Windows (Rust &amp; Tauri)" />
+  <meta name="description" content="KeyAnvil (formerly IronVault) by Muhammad Aneeq Khan (aneeq814) is a free, open-source, 100% offline Windows password manager built with Rust &amp; Tauri v2. Features Argon2id + AES-256-GCM, offline 2FA QR scanner, encrypted photos/videos vault, and local browser autofill." />
+  <meta name="keywords" content="KeyAnvil, KeyAnvil Password Manager, KeyAnvil by aneeq814, free offline password manager Windows, modern KeePass alternative, offline Bitwarden alternative, Rust password manager, Tauri password manager, AES-256-GCM, Argon2id, local password vault, open source password manager" />
   <meta name="author" content="Muhammad Aneeq Khan (aneeq814)" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
   <meta name="theme-color" content="#09090b" />
@@ -24,17 +24,17 @@
 
   <!-- Open Graph / Social Sharing -->
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="IronVault Password Manager by aneeq814" />
+  <meta property="og:site_name" content="KeyAnvil Password Manager by aneeq814" />
   <meta property="og:url" content="https://aneeq814.github.io/IronVault-Password-Manager/" />
-  <meta property="og:title" content="IronVault Password Manager by aneeq814 — 100% Offline Windows Vault" />
+  <meta property="og:title" content="KeyAnvil — Free 100% Offline Password Manager for Windows" />
   <meta property="og:description" content="Hardened, 100% offline desktop password manager for Windows with Argon2id + AES-256-GCM encryption, offline TOTP authenticator, encrypted media vault, and local browser autofill." />
   <meta property="og:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/vault-dashboard.png" />
-  <meta property="og:image:alt" content="IronVault Password Manager desktop dashboard showing offline mode, 2FA TOTP codes, and encrypted credentials" />
+  <meta property="og:image:alt" content="KeyAnvil Password Manager desktop dashboard showing offline mode, 2FA TOTP codes, and encrypted credentials" />
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:url" content="https://aneeq814.github.io/IronVault-Password-Manager/" />
-  <meta name="twitter:title" content="IronVault Password Manager by aneeq814" />
+  <meta name="twitter:title" content="KeyAnvil — 100% Offline Windows Password Manager" />
   <meta name="twitter:description" content="Free, open-source, 100% offline password manager for Windows built with Rust & Tauri v2. Zero cloud, Argon2id + AES-256-GCM." />
   <meta name="twitter:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/vault-dashboard.png" />
 
@@ -43,8 +43,8 @@
   {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
-    "name": "IronVault Password Manager",
-    "alternateName": ["IronVault", "IronVault by aneeq814", "IronVault-Password-Manager"],
+    "name": "KeyAnvil Password Manager",
+    "alternateName": ["KeyAnvil", "KeyAnvil by aneeq814", "IronVault (legacy name)"],
     "applicationCategory": "SecurityApplication",
     "applicationSubCategory": "Password Manager",
     "operatingSystem": "Windows 10, Windows 11 (64-bit)",
@@ -71,8 +71,50 @@
     },
     "softwareHelp": {
       "@type": "CreativeWork",
-      "url": "https://github.com/aneeq814/IronVault-Password-Manager#readme"
+      "url": "https://aneeq814.github.io/IronVault-Password-Manager/migration-guide.html"
     }
+  }
+  </script>
+
+  <!-- FAQPage Structured Data for Rich Search Snippets -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Who created KeyAnvil Password Manager?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "KeyAnvil Password Manager (formerly IronVault) is an independent MIT-licensed open-source project created by Muhammad Aneeq Khan (aneeq814) and hosted at https://github.com/aneeq814/IronVault-Password-Manager."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is KeyAnvil truly 100% offline?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. KeyAnvil compiles with zero HTTP client crates, has no cloud servers or telemetry, enforces a strict local-only Content Security Policy, and communicates with its browser extension exclusively over owner-scoped Windows Named Pipes."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can I import passwords from Chrome, Edge, Bitwarden, or KeePass?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. KeyAnvil includes built-in offline importers for Chrome/Edge CSV (with preview and duplicate resolution), Bitwarden JSON/CSV, and KeePass CSV, plus opt-in post-import plaintext CSV shredding and Google Authenticator bulk QR import."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does KeyAnvil compare to KeePassXC and Bitwarden?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "KeyAnvil is a Windows-native, strictly offline alternative with a modern dark UI, built-in offline TOTP QR scanning, an encrypted photo/video vault, and Win32 screen-capture shielding, while KeePassXC and Bitwarden are better suited if you require cross-platform or mobile cloud sync."
+        }
+      }
+    ]
   }
   </script>
 
@@ -815,18 +857,19 @@
 
   <header>
     <div class="container nav">
-      <a href="#top" class="brand" aria-label="IronVault Password Manager Home">
-        <img src="icon.png" alt="IronVault icon" width="30" height="30" />
-        <span>IronVault</span>
+      <a href="#top" class="brand" aria-label="KeyAnvil Password Manager Home">
+        <img src="icon.png" alt="KeyAnvil icon" width="30" height="30" />
+        <span>KeyAnvil</span>
         <span class="brand-tag">v1.2.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Main navigation">
         <a href="#screenshots">Screenshots</a>
         <a href="#features">Features</a>
-        <a href="#security">Security</a>
+        <a href="comparison.html">Comparison</a>
+        <a href="security.html">Security</a>
+        <a href="migration-guide.html">Migration</a>
         <a href="#download">Download</a>
-        <a href="#faq">FAQ</a>
       </nav>
 
       <div class="nav-actions">
@@ -850,12 +893,12 @@
         </div>
 
         <h1>
-          <span class="gradient-text">IronVault Password Manager</span>
+          <span class="gradient-text">KeyAnvil Password Manager</span>
         </h1>
 
         <p class="hero-sub">
           A hardened, <strong>100% offline desktop password manager for Windows</strong> built by
-          <strong>Muhammad Aneeq Khan (<a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">@aneeq814</a>)</strong>.
+          <strong>Muhammad Aneeq Khan (<a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">@aneeq814</a>)</strong> <em>(formerly IronVault)</em>.
           Protect logins, 2FA authenticator codes, encrypted photos &amp; videos, and browser autofill completely locally with <strong>Argon2id</strong> and <strong>AES-256-GCM</strong>.
         </p>
 
@@ -907,10 +950,10 @@
         <div class="section-head">
           <span class="eyebrow">Interface Preview</span>
           <h2>Clean, Dark &amp; Built for Speed</h2>
-          <p>Explore IronVault's desktop interface. Click any tab below—or click the image to zoom in.</p>
+          <p>Explore KeyAnvil's desktop interface. Click any tab below—or click the image to zoom in.</p>
         </div>
 
-        <div class="showcase-tabs" role="tablist" aria-label="IronVault screenshots">
+        <div class="showcase-tabs" role="tablist" aria-label="KeyAnvil screenshots">
           <button class="tab-btn active" role="tab" aria-selected="true"
             data-img="screenshots/vault-dashboard.png"
             data-title="Vault Dashboard &amp; Item Inspector"
@@ -952,7 +995,7 @@
           <div class="showcase-img-wrap" id="showcase-zoom" title="Click to enlarge screenshot">
             <img id="showcase-img"
               src="screenshots/vault-dashboard.png"
-              alt="IronVault Password Manager Vault Dashboard and Item Inspector"
+              alt="KeyAnvil Password Manager Vault Dashboard and Item Inspector"
               loading="eager" />
           </div>
           <div class="showcase-caption">
@@ -1032,7 +1075,7 @@
             <span class="eyebrow">Verifiable Offline Architecture</span>
             <h2>Zero Cloud Accounts. Zero Telemetry.</h2>
             <p style="color: var(--text-muted); margin-top: 8px;">
-              IronVault compiles with <strong>zero HTTP client crates</strong> and a strict Content Security Policy.
+              KeyAnvil compiles with <strong>zero HTTP client crates</strong> and a strict Content Security Policy.
               Disconnect from Wi-Fi or block <code>ironvault.exe</code> in Windows Defender Firewall and every single feature keeps working identically.
             </p>
             <ul class="security-list">
@@ -1040,6 +1083,10 @@
               <li><span class="check">✓</span><span><strong>Per-item re-prompt protection</strong> enforced in Rust with a 15-second clearance window.</span></li>
               <li><span class="check">✓</span><span><strong>Open-source Rust &amp; React codebase</strong> inspectable and buildable from source on GitHub.</span></li>
             </ul>
+            <div style="margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px;">
+              <a class="btn btn-secondary btn-sm" href="security.html">Read Full Security Architecture →</a>
+              <a class="btn btn-secondary btn-sm" href="comparison.html">Compare vs. KeePassXC &amp; Bitwarden</a>
+            </div>
           </div>
 
           <div class="spec-table" aria-label="Cryptographic specifications">
@@ -1060,7 +1107,7 @@
       <div class="container">
         <div class="section-head">
           <span class="eyebrow">Download v1.2.0</span>
-          <h2>Get IronVault for Windows</h2>
+          <h2>Get KeyAnvil for Windows</h2>
           <p>Free and open-source under the MIT License. Hosted directly on GitHub Releases by <strong>aneeq814</strong>.</p>
         </div>
 
@@ -1068,11 +1115,11 @@
           <div class="download-card featured">
             <div>
               <h3>Windows 10 / 11 Desktop Installer (64-bit)</h3>
-              <p>Signed-free open-source NSIS installer (<code>IronVault_1.2.0_x64-setup.exe</code>, 2.05 MB). Runs 100% locally with Tauri v2 &amp; WebView2.</p>
+              <p>Open-source NSIS installer (<code>IronVault_1.2.0_x64-setup.exe</code>, 2.05 MB). Runs 100% locally with Tauri v2 &amp; WebView2.</p>
             </div>
             <div>
               <a class="btn btn-primary" style="width: 100%;" href="https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe">
-                Download IronVault v1.2.0 (.exe)
+                Download KeyAnvil v1.2.0 (.exe)
               </a>
             </div>
           </div>
@@ -1101,8 +1148,41 @@
           <button class="btn btn-secondary btn-sm" id="copy-sha" type="button">Copy SHA-256</button>
         </div>
 
+        <div class="checksum-box" style="margin-top: 12px;">
+          <div>
+            <div class="checksum-label">Install via Scoop (PowerShell)</div>
+            <div class="checksum-hash" id="scoop-cmd" style="color: var(--cyan);">scoop install https://raw.githubusercontent.com/aneeq814/IronVault-Password-Manager/main/packaging/scoop/keyanvil.json</div>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="copy-scoop" type="button">Copy Command</button>
+        </div>
+
         <div class="notice">
           <strong>Windows SmartScreen Notice:</strong> Because this independent open-source installer is not yet signed with a commercial Authenticode certificate, Windows may show <em>"Windows protected your PC"</em> on first run. Verify the SHA-256 hash above (or build from source via <code>npm run tauri build</code>), then choose <strong>More info → Run anyway</strong>.
+        </div>
+      </div>
+    </section>
+
+    <!-- Guides & Resources -->
+    <section id="guides" style="padding-top: 12px;">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Guides &amp; Documentation</span>
+          <h2>Explore KeyAnvil in Depth</h2>
+          <p>Compare alternatives, verify our offline architecture, or migrate from Chrome, Bitwarden, and KeePass in minutes.</p>
+        </div>
+        <div class="features-grid">
+          <a class="card" href="comparison.html" style="display: block;">
+            <h3>KeyAnvil vs. KeePassXC vs. Bitwarden →</h3>
+            <p>A fair feature and trade-off comparison across offline guarantees, Windows hardening, TOTP QR scanning, media vaults, and cross-platform sync.</p>
+          </a>
+          <a class="card" href="security.html" style="display: block;">
+            <h3>Security Architecture &amp; Verification →</h3>
+            <p>Deep dive into Argon2id, AES-256-GCM AAD, zero HTTP crates, Win32 screen-capture shielding, and owner-scoped Named Pipes.</p>
+          </a>
+          <a class="card" href="migration-guide.html" style="display: block;">
+            <h3>Offline Migration Guide →</h3>
+            <p>Step-by-step walkthrough for importing Chrome/Edge CSV, Bitwarden JSON, KeePass CSV, Google Authenticator QR codes, and pairing the browser extension.</p>
+          </a>
         </div>
       </div>
     </section>
@@ -1117,23 +1197,23 @@
 
         <div class="faq-grid">
           <details open>
-            <summary>Who created IronVault Password Manager?</summary>
-            <p>IronVault Password Manager is an independent open-source project created by <strong>Muhammad Aneeq Khan (<a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">aneeq814</a>)</strong> and hosted publicly at <a href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">github.com/aneeq814/IronVault-Password-Manager</a>.</p>
+            <summary>Who created KeyAnvil Password Manager?</summary>
+            <p>KeyAnvil Password Manager (formerly IronVault) is an independent open-source project created by <strong>Muhammad Aneeq Khan (<a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">aneeq814</a>)</strong> and hosted publicly at <a href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">github.com/aneeq814/IronVault-Password-Manager</a>.</p>
           </details>
 
           <details open>
-            <summary>Is IronVault truly 100% offline?</summary>
-            <p>Yes. IronVault has no cloud servers, no accounts, no analytics, and zero HTTP client crates compiled into the Rust binary. Even the browser extension communicates exclusively over local Windows Named Pipes.</p>
+            <summary>Is KeyAnvil truly 100% offline?</summary>
+            <p>Yes. KeyAnvil has no cloud servers, no accounts, no analytics, and zero HTTP client crates compiled into the Rust binary. Even the browser extension communicates exclusively over local Windows Named Pipes.</p>
           </details>
 
           <details>
             <summary>What happens if I forget my Master Password?</summary>
-            <p>Because IronVault is strictly local and zero-knowledge, forgotten master passwords (or lost keyfiles) cannot be recovered. Always keep regular encrypted <code>.ivbackup</code> backups in a safe location.</p>
+            <p>Because KeyAnvil is strictly local and zero-knowledge, forgotten master passwords (or lost keyfiles) cannot be recovered. Always keep regular encrypted <code>.ivbackup</code> backups in a safe location.</p>
           </details>
 
           <details>
             <summary>Can I import passwords from Chrome, Edge, Bitwarden, or KeePass?</summary>
-            <p>Yes. IronVault includes built-in offline importers for Chrome/Edge CSV (with preview &amp; duplicate resolution), Bitwarden JSON/CSV, and KeePass CSV, plus optional post-import plaintext CSV shredding.</p>
+            <p>Yes. KeyAnvil includes built-in offline importers for Chrome/Edge CSV (with preview &amp; duplicate resolution), Bitwarden JSON/CSV, and KeePass CSV, plus optional post-import plaintext CSV shredding.</p>
           </details>
         </div>
       </div>
@@ -1143,12 +1223,15 @@
   <footer>
     <div class="container footer-inner">
       <div>
-        <strong style="color: var(--text);">IronVault Password Manager</strong> · Built by
+        <strong style="color: var(--text);">KeyAnvil Password Manager</strong> · Built by
         <a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">Muhammad Aneeq Khan (@aneeq814)</a>
       </div>
       <div class="footer-links">
+        <a href="comparison.html">Comparison</a>
+        <a href="security.html">Security Architecture</a>
+        <a href="migration-guide.html">Migration Guide</a>
         <a href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
-        <a href="https://github.com/aneeq814/IronVault-Password-Manager/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/aneeq814/IronVault-Password-Manager/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release</a>
         <a href="https://github.com/aneeq814/IronVault-Password-Manager/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security Policy</a>
         <a href="https://github.com/aneeq814/IronVault-Password-Manager/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
       </div>
@@ -1157,7 +1240,7 @@
 
   <!-- Lightbox Modal -->
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Enlarged screenshot">
-    <img id="lightbox-img" src="" alt="Enlarged IronVault screenshot" />
+    <img id="lightbox-img" src="" alt="Enlarged KeyAnvil screenshot" />
   </div>
 
   <script>
@@ -1171,6 +1254,8 @@
       const lightboxImg = document.getElementById('lightbox-img');
       const copyBtn = document.getElementById('copy-sha');
       const shaText = document.getElementById('sha256');
+      const copyScoopBtn = document.getElementById('copy-scoop');
+      const scoopText = document.getElementById('scoop-cmd');
 
       tabs.forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -1181,7 +1266,7 @@
           btn.classList.add('active');
           btn.setAttribute('aria-selected', 'true');
           img.src = btn.dataset.img;
-          img.alt = 'IronVault Password Manager — ' + btn.dataset.title;
+          img.alt = 'KeyAnvil Password Manager — ' + btn.dataset.title;
           title.textContent = btn.dataset.title;
           desc.textContent = btn.dataset.desc;
         });
@@ -1210,6 +1295,18 @@
           copyBtn.textContent = 'Select & Copy';
         }
       });
+
+      if (copyScoopBtn && scoopText) {
+        copyScoopBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(scoopText.textContent.trim());
+            copyScoopBtn.textContent = 'Copied!';
+            setTimeout(() => { copyScoopBtn.textContent = 'Copy Command'; }, 1800);
+          } catch {
+            copyScoopBtn.textContent = 'Select & Copy';
+          }
+        });
+      }
     })();
   </script>
 </body>

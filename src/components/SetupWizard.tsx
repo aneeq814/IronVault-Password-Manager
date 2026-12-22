@@ -51,7 +51,7 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
   const handleOpenExistingVault = async () => {
     if (busy) return;
     try {
-      const picked = await api.pickOpenFile("Open Existing IronVault File", "IronVault", ["vault"]);
+      const picked = await api.pickOpenFile("Open Existing KeyAnvil File", "KeyAnvil", ["vault"]);
       if (picked) {
         const next = await api.setVaultPath(picked);
         onVaultReady(next);
@@ -65,16 +65,16 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
     if (busy) return;
     try {
       const picked = await api.pickSaveFile(
-        "Choose IronVault File Location",
+        "Choose KeyAnvil File Location",
         "personal.vault",
-        "IronVault",
+        "KeyAnvil",
         ["vault"],
       );
       if (picked) {
         const next = await api.setVaultPath(picked);
         setVaultPath(next.vault_path);
         if (next.vault_exists) {
-          onToast("Selected an existing IronVault file — switching to Unlock screen");
+          onToast("Selected an existing KeyAnvil file — switching to Unlock screen");
           onVaultReady(next);
         }
       }
@@ -144,7 +144,7 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
         submittedPassword,
         useKeyfile ? keyfilePath.trim() : null,
       );
-      onToast("Encrypted IronVault created and unlocked");
+      onToast("Encrypted KeyAnvil vault created and unlocked");
       onVaultReady(next);
     } catch (err) {
       setError(String(err));
@@ -167,7 +167,7 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
             </div>
             <div>
               <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-                Create Personal IronVault
+                Create Personal KeyAnvil Vault
               </h1>
               <p className="text-xs text-zinc-400 mt-0.5">
                 Argon2id (64 MiB) + AES-256-GCM + AAD tamper protection

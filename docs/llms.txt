@@ -1,0 +1,22 @@
+# KeyAnvil Password Manager
+
+> A free, open-source (MIT), 100% offline desktop password manager for Windows 10/11 (64-bit) built with Rust, Tauri v2, React 19, and TypeScript by Muhammad Aneeq Khan (@aneeq814). Formerly known as IronVault.
+
+KeyAnvil is designed for privacy-first Windows users who want a modern, zero-paywall local alternative to KeePassXC or cloud-synced managers like Bitwarden and 1Password. It compiles with zero HTTP client crates, has no cloud accounts or telemetry, and continues working identically with internet access disabled.
+
+## Key Capabilities
+- **Cryptography:** Argon2id key derivation (64 MiB, 3 iterations, 4 lanes), AES-256-GCM authenticated encryption with canonical header AAD, HKDF-SHA256 subkeys, and memory zeroization (`zeroize` + `secrecy`).
+- **Windows Hardening:** Anti-Screen-Capture Shield (`WDA_EXCLUDEFROMCAPTURE`), auto-clearing clipboard excluded from `Win+V` & Cloud Clipboard, auto-lock on idle/sleep/`Win+L`, optional Keyfile, Vault 2FA, and opt-in Windows Hello unlock (WinRT + DPAPI).
+- **Offline Browser Autofill & Global Auto-Type:** MV3 extension for Chrome, Edge, Brave, and Firefox communicating strictly over owner-scoped Windows Named Pipes (no open TCP ports) with 6-digit visual pairing and AES-256-GCM encryption, plus `Ctrl+Alt+A` Global Auto-Type.
+- **Built-in TOTP Authenticator & Offline QR Scanner:** Synchronized 30s codes with offline QR scanning from live screen capture, clipboard (`Win+Shift+S`), or images—including Google Authenticator `otpauth-migration://` bulk exports.
+- **Encrypted Photos, Videos & Attachments:** Chunked AES-256-GCM media gallery (`.ivblob`/`.ivthumb`) with zero-temp-file in-memory HTTP Range video streaming, plus encrypted document attachments (`.ivatt`, up to 50 MB).
+- **Migration & Backups:** Importers for Chrome/Edge CSV (with duplicate resolution and opt-in plaintext CSV shredding), Bitwarden JSON/CSV, and KeePass CSV, offline HIBP SHA-1 breach check, and full encrypted `.ivbackup` v2 bundles.
+
+## Documentation & Links
+- [Homepage & Downloads](https://aneeq814.github.io/IronVault-Password-Manager/): Overview, screenshots, SHA-256 checksum, and direct downloads.
+- [Comparison: KeyAnvil vs KeePassXC vs Bitwarden](https://aneeq814.github.io/IronVault-Password-Manager/comparison.html): Feature matrix and honest trade-offs (including Windows-only scope and audit status).
+- [Security Architecture](https://aneeq814.github.io/IronVault-Password-Manager/security.html): Cryptographic design, zero-network verification, Windows hardening, and Named Pipe browser bridge.
+- [Migration Guide](https://aneeq814.github.io/IronVault-Password-Manager/migration-guide.html): Moving passwords and 2FA codes offline from Chrome, Edge, Bitwarden, KeePass, and Google Authenticator.
+- [GitHub Repository](https://github.com/aneeq814/IronVault-Password-Manager): Full Rust and React source code under the MIT License.
+- [Latest Release](https://github.com/aneeq814/IronVault-Password-Manager/releases/latest): Windows x64 NSIS installer, browser extension ZIP, and SHA256SUMS.txt.
+- [Security Policy](https://github.com/aneeq814/IronVault-Password-Manager/blob/main/SECURITY.md): Responsible disclosure via GitHub Security Advisories and transparency notes.

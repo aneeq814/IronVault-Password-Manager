@@ -273,7 +273,7 @@ export function AutoTypePickerModal({
         </div>
 
         <div className="flex items-center justify-between border-t border-zinc-800 bg-zinc-950/90 px-4 py-2 text-[11px] text-zinc-500">
-          <span>IronVault restores focus to the target window before typing</span>
+          <span>KeyAnvil restores focus to the target window before typing</span>
           <span className="font-mono">Esc to cancel</span>
         </div>
       </div>

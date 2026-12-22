@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>How to Migrate Passwords Offline from Chrome, Edge, Bitwarden &amp; KeePass to KeyAnvil</title>
+  <meta name="description" content="Step-by-step guide to moving your passwords, 2FA authenticator codes, and browser autofill completely offline from Chrome, Edge, Bitwarden, or KeePass to KeyAnvil on Windows." />
+  <meta name="keywords" content="KeyAnvil, migrate passwords from Chrome offline, move Bitwarden to offline password manager, import KeePass CSV to KeyAnvil, offline Google Authenticator import, KeyAnvil browser extension setup" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <link rel="canonical" href="https://aneeq814.github.io/IronVault-Password-Manager/migration-guide.html" />
+  <link rel="icon" type="image/x-icon" href="favicon.ico" />
+  <link rel="icon" type="image/png" href="icon.png" />
+
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="How to Move Passwords Offline from Chrome, Edge, Bitwarden &amp; KeePass" />
+  <meta property="og:description" content="Import passwords locally with duplicate detection and plaintext CSV shredding, move 2FA codes via offline QR scan, and pair the offline browser extension." />
+  <meta property="og:url" content="https://aneeq814.github.io/IronVault-Password-Manager/migration-guide.html" />
+  <meta property="og:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/authenticator.png" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Migrate Passwords Offline to KeyAnvil (Windows Guide)" />
+  <meta name="twitter:description" content="Move off Chrome, Edge, Bitwarden, or KeePass into a 100% offline AES-256-GCM vault in minutes." />
+  <meta name="twitter:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/authenticator.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "HowTo",
+    "name": "How to Migrate Passwords Offline to KeyAnvil on Windows",
+    "description": "Import logins from Chrome, Microsoft Edge, Bitwarden, or KeePass into KeyAnvil completely offline, shred plaintext CSV files, and pair the local browser extension.",
+    "step": [
+      {
+        "@type": "HowToStep",
+        "name": "Install KeyAnvil and Create Your Local Vault",
+        "text": "Download KeyAnvil for Windows, verify its SHA-256 checksum, and create a vault with a strong 12+ character Master Password."
+      },
+      {
+        "@type": "HowToStep",
+        "name": "Export From Chrome, Edge, Bitwarden, or KeePass",
+        "text": "Export your existing credentials as Chrome/Edge CSV, Bitwarden JSON/CSV, or KeePass CSV."
+      },
+      {
+        "@type": "HowToStep",
+        "name": "Import Offline and Shred the Plaintext File",
+        "text": "Open Settings -> Import in KeyAnvil, preview duplicates, commit the import, and enable post-import plaintext CSV shredding."
+      },
+      {
+        "@type": "HowToStep",
+        "name": "Import 2FA Codes and Pair the Browser Extension",
+        "text": "Scan Google Authenticator migration QR codes offline in the Authenticator tab, then install and pair the local browser extension with a 6-digit verification code."
+      }
+    ]
+  }
+  </script>
+
+  <link rel="stylesheet" href="pages.css" />
+</head>
+<body>
+  <div class="bg-mesh" aria-hidden="true"></div>
+
+  <header>
+    <div class="container nav">
+      <a href="./" class="brand" aria-label="KeyAnvil Home">
+        <img src="icon.png" alt="KeyAnvil icon" width="30" height="30" />
+        <span>KeyAnvil</span>
+        <span class="brand-tag">v1.2.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Guide navigation">
+        <a href="./">Home</a>
+        <a href="comparison.html">Comparison</a>
+        <a href="security.html">Security</a>
+        <a href="migration-guide.html" class="active">Migration Guide</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-secondary btn-sm" href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/aneeq814/IronVault-Password-Manager/releases/latest">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="./">KeyAnvil</a> <span>/</span> <span>Migration Guide</span>
+    </nav>
+
+    <div class="page-hero">
+      <span class="eyebrow">Step-by-Step Guide</span>
+      <h1>Move Your Passwords Offline in 5 Minutes</h1>
+      <p class="lead">
+        Migrate safely from <strong>Chrome, Microsoft Edge, Bitwarden, KeePass, or Google Authenticator</strong> into a 100% local KeyAnvil vault—including built-in plaintext CSV shredding and offline browser autofill setup.
+      </p>
+    </div>
+
+    <section>
+      <h2>Step 1: Install KeyAnvil &amp; Create Your Vault</h2>
+      <div class="step-list">
+        <div class="step-card">
+          <div class="step-num">1</div>
+          <div>
+            <h3>Download &amp; Verify</h3>
+            <p>Download the Windows 64-bit installer from <a href="https://github.com/aneeq814/IronVault-Password-Manager/releases/latest" style="color: var(--cyan); text-decoration: underline;">GitHub Releases</a> (or install via Scoop using the manifest in <code>packaging/scoop/keyanvil.json</code>) and verify the SHA-256 hash in PowerShell:</p>
+            <pre><code>Get-FileHash .\IronVault_1.2.0_x64-setup.exe -Algorithm SHA256</code></pre>
+          </div>
+        </div>
+
+        <div class="step-card">
+          <div class="step-num">2</div>
+          <div>
+            <h3>Choose a Strong Master Password &amp; Optional Keyfile</h3>
+            <p>Launch KeyAnvil and create a local vault with a memorable 12+ character passphrase. Optionally enable a <strong>Keyfile</strong> or <strong>Vault 2FA</strong> for two-factor unlocking, and opt into <strong>Windows Hello</strong> in Settings for fast unlock.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Step 2: Import Existing Passwords (100% Offline)</h2>
+      <div class="grid-3">
+        <article class="card">
+          <h3>From Chrome / Edge / Brave</h3>
+          <p>Open browser <strong>Password Manager → Settings → Export passwords</strong> to save a CSV file. In KeyAnvil, open <strong>Settings → Import → Chrome / Edge CSV</strong> to preview rows, choose how to handle duplicates, and commit.</p>
+        </article>
+
+        <article class="card">
+          <h3>From Bitwarden</h3>
+          <p>In Bitwarden, go to <strong>Tools → Export Vault</strong> and choose <code>.json</code> (recommended, preserves TOTP &amp; notes) or <code>.csv</code>. Import via <strong>Settings → Import → Bitwarden JSON/CSV</strong>.</p>
+        </article>
+
+        <article class="card">
+          <h3>From KeePass / KeePassXC</h3>
+          <p>Export your KeePass database to <strong>CSV</strong> (<code>Database → Export → CSV File</code>), then import via <strong>Settings → Import → KeePass CSV</strong> inside KeyAnvil.</p>
+        </article>
+      </div>
+
+      <div class="callout">
+        <strong>Don't leave plaintext exports on disk:</strong> Enable KeyAnvil's <strong>Shred plaintext CSV after import</strong> toggle so the exported file is overwritten and removed automatically—and the shred event is recorded in your encrypted Access Log.
+      </div>
+    </section>
+
+    <section>
+      <h2>Step 3: Move 2FA Authenticator Codes Offline</h2>
+      <p>
+        KeyAnvil includes a dedicated <strong>Authenticator</strong> tab with synchronized 30-second countdown rings and an offline QR scanner:
+      </p>
+      <ul class="list-clean">
+        <li><strong>Google Authenticator Bulk Export:</strong> In Google Authenticator on your phone, tap <em>Transfer accounts → Export accounts</em>. Capture the QR code or transfer the screenshot locally, then import it in KeyAnvil via <strong>Scan QR from Screen</strong>, <strong>Clipboard (<code>Ctrl+V</code>)</strong>, or <strong>Image File</strong>—KeyAnvil decodes <code>otpauth-migration://</code> payloads completely offline.</li>
+        <li><strong>Single Account QR Codes:</strong> Whenever you enable 2FA on a website, click <strong>Scan Screen</strong> or press <code>Win+Shift+S</code> and paste the QR directly into KeyAnvil.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Step 4: Pair the Offline Browser Extension</h2>
+      <div class="step-list">
+        <div class="step-card">
+          <div class="step-num">1</div>
+          <div>
+            <h3>Register the Local Native Messaging Host</h3>
+            <p>In KeyAnvil desktop, open <strong>Settings → Browser Extension</strong> and enable the HKCU Native Messaging host for Chrome, Edge, Brave, or Firefox.</p>
+          </div>
+        </div>
+        <div class="step-card">
+          <div class="step-num">2</div>
+          <div>
+            <h3>Load the Extension &amp; Confirm the 6-Digit Pairing Code</h3>
+            <p>Extract <code>IronVault-Browser-Extension-v1.2.0.zip</code>, load it in your browser, click the KeyAnvil toolbar icon, and verify the <strong>6-digit visual pairing code</strong> inside the desktop app. All subsequent autofill requests travel over owner-scoped Windows Named Pipes encrypted with AES-256-GCM.</p>
+          </div>
+        </div>
+        <div class="step-card">
+          <div class="step-num">3</div>
+          <div>
+            <h3>Create Your First Encrypted Backup</h3>
+            <p>Go to <strong>Settings → Create Full Encrypted Backup (<code>.ivbackup</code>)</strong> and copy the file to an external USB drive or secondary disk. Remember: zero-knowledge offline vaults cannot be recovered if you lose your Master Password.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="cta-box">
+      <div>
+        <h2 style="margin-bottom: 6px;">Want to Verify How KeyAnvil Protects Your Vault?</h2>
+        <p style="margin: 0;">Read the full cryptographic &amp; Windows hardening breakdown or compare KeyAnvil with KeePassXC and Bitwarden.</p>
+      </div>
+      <div class="cta-actions">
+        <a class="btn btn-primary" href="security.html">Security Architecture</a>
+        <a class="btn btn-secondary" href="comparison.html">Compare Alternatives</a>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong style="color: var(--text);">KeyAnvil Password Manager</strong> · Built by
+        <a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">Muhammad Aneeq Khan (@aneeq814)</a>
+      </div>
+      <div class="footer-links">
+        <a href="./">Home</a>
+        <a href="comparison.html">Comparison</a>
+        <a href="security.html">Security Architecture</a>
+        <a href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KeyAnvil vs KeePassXC vs Bitwarden — Offline Windows Password Manager Comparison</title>
+  <meta name="description" content="Honest technical comparison of KeyAnvil (formerly IronVault), KeePassXC, and Bitwarden for Windows users: offline architecture, cryptography, browser autofill, encrypted media vault, TOTP, and trade-offs." />
+  <meta name="keywords" content="KeyAnvil, KeyAnvil vs KeePassXC, KeyAnvil vs Bitwarden, modern KeePass alternative, offline Bitwarden alternative, best free offline password manager for Windows, Rust password manager" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <link rel="canonical" href="https://aneeq814.github.io/IronVault-Password-Manager/comparison.html" />
+  <link rel="icon" type="image/x-icon" href="favicon.ico" />
+  <link rel="icon" type="image/png" href="icon.png" />
+
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="KeyAnvil vs KeePassXC vs Bitwarden — Offline Password Manager Comparison" />
+  <meta property="og:description" content="Compare KeyAnvil, KeePassXC, and Bitwarden across offline guarantees, Windows hardening, built-in 2FA QR scanning, encrypted photos/videos, and cross-platform trade-offs." />
+  <meta property="og:url" content="https://aneeq814.github.io/IronVault-Password-Manager/comparison.html" />
+  <meta property="og:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/vault-dashboard.png" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="KeyAnvil vs KeePassXC vs Bitwarden (Windows Offline Comparison)" />
+  <meta name="twitter:description" content="A transparent comparison of KeyAnvil, KeePassXC, and Bitwarden for privacy-first Windows users." />
+  <meta name="twitter:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/vault-dashboard.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "KeyAnvil Home",
+        "item": "https://aneeq814.github.io/IronVault-Password-Manager/"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "Comparison",
+        "item": "https://aneeq814.github.io/IronVault-Password-Manager/comparison.html"
+      }
+    ]
+  }
+  </script>
+
+  <link rel="stylesheet" href="pages.css" />
+</head>
+<body>
+  <div class="bg-mesh" aria-hidden="true"></div>
+
+  <header>
+    <div class="container nav">
+      <a href="./" class="brand" aria-label="KeyAnvil Home">
+        <img src="icon.png" alt="KeyAnvil icon" width="30" height="30" />
+        <span>KeyAnvil</span>
+        <span class="brand-tag">v1.2.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Guide navigation">
+        <a href="./">Home</a>
+        <a href="comparison.html" class="active">Comparison</a>
+        <a href="security.html">Security</a>
+        <a href="migration-guide.html">Migration Guide</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-secondary btn-sm" href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/aneeq814/IronVault-Password-Manager/releases/latest">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="./">KeyAnvil</a> <span>/</span> <span>Comparison</span>
+    </nav>
+
+    <div class="page-hero">
+      <span class="eyebrow">Honest Comparison</span>
+      <h1>KeyAnvil vs. KeePassXC vs. Bitwarden</h1>
+      <p class="lead">
+        Looking for a <strong>modern, 100% offline password manager for Windows</strong>? Here is a transparent breakdown of where KeyAnvil shines—and where established tools like KeePassXC and Bitwarden are the better fit.
+      </p>
+    </div>
+
+    <section>
+      <h2>Feature &amp; Architecture Matrix</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th>KeyAnvil</th>
+              <th>KeePassXC</th>
+              <th>Bitwarden</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>100% Offline by Compilation</strong></td>
+              <td><span class="badge-yes">Yes</span> — zero HTTP crates compiled in, strict CSP</td>
+              <td><span class="badge-yes">Yes</span> — local KDBX database (optional favicon/HIBP fetch)</td>
+              <td><span class="badge-no">Cloud-first</span> (requires server / self-hosted Vaultwarden)</td>
+            </tr>
+            <tr>
+              <td><strong>Encryption &amp; KDF</strong></td>
+              <td>Argon2id (64 MiB) + AES-256-GCM + HKDF-SHA256</td>
+              <td>Argon2id/d + AES-256 / Twofish / ChaCha20</td>
+              <td>PBKDF2 / Argon2id + AES-256-CBC + HMAC-SHA256</td>
+            </tr>
+            <tr>
+              <td><strong>Built-in Windows Screen-Capture Shield</strong></td>
+              <td><span class="badge-yes">Enabled by default</span> (<code>WDA_EXCLUDEFROMCAPTURE</code>)</td>
+              <td><span class="badge-no">Not built-in</span></td>
+              <td><span class="badge-no">Not built-in</span></td>
+            </tr>
+            <tr>
+              <td><strong>Windows Hello Fast Unlock</strong></td>
+              <td><span class="badge-yes">Built-in</span> (WinRT + DPAPI, optional fresh-launch MP)</td>
+              <td><span class="badge-yes">Built-in</span> (Windows Hello)</td>
+              <td><span class="badge-yes">Built-in</span> (Windows Hello)</td>
+            </tr>
+            <tr>
+              <td><strong>Live TOTP &amp; Offline QR Scanner</strong></td>
+              <td><span class="badge-yes">Built-in</span> (screen, clipboard &amp; Google Auth migration QR)</td>
+              <td><span class="badge-partial">TOTP supported</span> (manual/URI, no screen QR scanner)</td>
+              <td><span class="badge-partial">Paid tier</span> on cloud (free via self-hosted)</td>
+            </tr>
+            <tr>
+              <td><strong>Encrypted Photos &amp; Videos Vault</strong></td>
+              <td><span class="badge-yes">Dedicated gallery</span> (chunked AES-GCM + in-memory streaming)</td>
+              <td><span class="badge-partial">File attachments only</span> (no media gallery/player)</td>
+              <td><span class="badge-partial">Attachments</span> (paid tier, no media vault)</td>
+            </tr>
+            <tr>
+              <td><strong>Offline Browser Autofill</strong></td>
+              <td><span class="badge-yes">Windows Named Pipes</span> + 6-digit AES-GCM pairing</td>
+              <td><span class="badge-yes">Native Messaging</span> + NaCl key exchange</td>
+              <td><span class="badge-partial">Extension syncs</span> with cloud/self-hosted server</td>
+            </tr>
+            <tr>
+              <td><strong>Global Auto-Type</strong></td>
+              <td><span class="badge-yes">Yes</span> (<code>Ctrl+Alt+A</code>, custom window rules, obfuscation)</td>
+              <td><span class="badge-yes">Yes</span> (mature Auto-Type engine)</td>
+              <td><span class="badge-no">No desktop Auto-Type</span></td>
+            </tr>
+            <tr>
+              <td><strong>Cross-Platform &amp; Mobile Sync</strong></td>
+              <td><span class="badge-no">Windows 10/11 only</span> (local backups via <code>.ivbackup</code>)</td>
+              <td><span class="badge-yes">Windows, macOS, Linux</span> (+ mobile via KeePassDX/Strongbox)</td>
+              <td><span class="badge-yes">All desktop, web &amp; mobile</span> with instant sync</td>
+            </tr>
+            <tr>
+              <td><strong>Third-Party Security Audit</strong></td>
+              <td><span class="badge-partial">Independent FOSS</span> (not yet formally audited)</td>
+              <td><span class="badge-yes">Audited</span> (mature C++ codebase)</td>
+              <td><span class="badge-yes">Regularly audited</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>Which Password Manager Should You Choose?</h2>
+      <div class="grid-3">
+        <article class="card">
+          <h3>Choose KeyAnvil if…</h3>
+          <ul class="list-clean">
+            <li>You want a <strong>modern dark UI</strong> that is strictly 100% offline on Windows with zero cloud accounts.</li>
+            <li>You want <strong>passwords, 2FA authenticator codes, offline QR scanning, and an encrypted photo/video vault</strong> in one lightweight Rust/Tauri app (~2 MB installer).</li>
+            <li>You value Windows-native hardening like screen-capture shielding, clipboard history exclusion, and Named Pipe browser autofill.</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <h3>Choose KeePassXC if…</h3>
+          <ul class="list-clean">
+            <li>You need the battle-tested <code>.kdbx</code> format across Windows, macOS, Linux, and mobile apps.</li>
+            <li>A formally audited, decade-old codebase is a strict requirement for your threat model.</li>
+            <li>You prefer syncing a single database file across devices with Syncthing or cloud storage.</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <h3>Choose Bitwarden if…</h3>
+          <ul class="list-clean">
+            <li>Seamless <strong>multi-device sync</strong> across phone, browser, and work computers is your top priority.</li>
+            <li>You want team/family sharing or web vault access from any machine.</li>
+            <li>You are comfortable trusting encrypted cloud sync or running your own Vaultwarden server.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <div class="cta-box">
+      <div>
+        <h2 style="margin-bottom: 6px;">Ready to Try KeyAnvil on Windows?</h2>
+        <p style="margin: 0;">Import directly from Chrome, Edge, Bitwarden, or KeePass in under two minutes—100% locally.</p>
+      </div>
+      <div class="cta-actions">
+        <a class="btn btn-primary" href="https://github.com/aneeq814/IronVault-Password-Manager/releases/latest">Download Latest Release</a>
+        <a class="btn btn-secondary" href="migration-guide.html">Read Migration Guide</a>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong style="color: var(--text);">KeyAnvil Password Manager</strong> · Built by
+        <a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">Muhammad Aneeq Khan (@aneeq814)</a>
+      </div>
+      <div class="footer-links">
+        <a href="./">Home</a>
+        <a href="security.html">Security Architecture</a>
+        <a href="migration-guide.html">Migration Guide</a>
+        <a href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

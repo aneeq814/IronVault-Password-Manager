@@ -352,7 +352,7 @@ export default function App() {
           } else {
             setQueuedAutotypeTarget(cap);
             setHasQueuedAutotype(true);
-            showToast("Unlock IronVault to complete Global Auto-Type");
+            showToast("Unlock KeyAnvil to complete Global Auto-Type");
           }
         });
       },
@@ -784,7 +784,7 @@ export default function App() {
   if (!status) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-zinc-950 text-zinc-400 text-sm">
-        Initializing IronVault…
+        Initializing KeyAnvil…
       </div>
     );
   }
@@ -804,7 +804,7 @@ export default function App() {
         <div className="flex items-center gap-2.5">
           <Shield className="h-4 w-4 text-cyan-400" />
           <span className="text-sm font-semibold tracking-tight text-zinc-100">
-            IronVault
+            KeyAnvil
           </span>
           <span className="text-zinc-700">|</span>
 
@@ -1080,7 +1080,7 @@ export default function App() {
                   label="Settings"
                 />
                 <div className="pt-2.5 px-2 text-[10px] leading-relaxed text-zinc-500">
-                  <div className="font-medium text-zinc-400">IronVault v1.2.0</div>
+                  <div className="font-medium text-zinc-400">KeyAnvil v1.2.0</div>
                   <div>Made by Muhammad Aneeq Khan</div>
                 </div>
               </div>
@@ -1453,7 +1453,7 @@ export default function App() {
               </button>
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              A local browser extension wants to pair with your IronVault over Windows Native Messaging. Verify that the 6-digit code below matches the code shown in your browser popup before approving:
+              A local browser extension wants to pair with your KeyAnvil vault over Windows Native Messaging. Verify that the 6-digit code below matches the code shown in your browser popup before approving:
             </p>
             <div className="rounded-xl border border-cyan-500/30 bg-zinc-950 p-4 text-center space-y-1">
               <div className="text-[10px] uppercase tracking-wider text-zinc-500">

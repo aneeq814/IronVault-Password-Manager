@@ -370,7 +370,7 @@ export function AuthenticatorView({
             type="button"
             disabled={scanBusy}
             onClick={() => void handleScanQr("screen")}
-            title="Temporarily hides IronVault to scan a 2FA QR code directly from your screen"
+            title="Temporarily hides KeyAnvil to scan a 2FA QR code directly from your screen"
             className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
           >
             <Scan className="h-3.5 w-3.5" />

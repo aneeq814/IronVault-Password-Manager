@@ -30,7 +30,7 @@ class AppErrorBoundary extends React.Component<
         <div className="flex h-screen w-screen flex-col items-center justify-center bg-zinc-950 p-8 text-center text-zinc-100">
           <div className="max-w-md rounded-2xl border border-red-500/40 bg-zinc-900 p-6 space-y-3 shadow-2xl">
             <h1 className="text-base font-semibold text-red-300">
-              IronVault encountered a display error
+              KeyAnvil encountered a display error
             </h1>
             <p className="font-mono text-xs text-zinc-400 break-words">
               {this.state.errorMessage}

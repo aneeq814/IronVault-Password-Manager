@@ -166,8 +166,8 @@ function renderNotRunning(overview) {
   const app = document.getElementById("app");
   app.innerHTML = `
     <div class="state-card">
-      <div class="state-title">${isPairingErr ? "Extension Pairing Out of Sync" : "IronVault Desktop Not Connected"}</div>
-      <div class="state-desc">${esc(overview.message || "Launch IronVault desktop and click Register Browser Hosts in Settings.")}</div>
+      <div class="state-title">${isPairingErr ? "Extension Pairing Out of Sync" : "KeyAnvil Desktop Not Connected"}</div>
+      <div class="state-desc">${esc(overview.message || "Launch KeyAnvil desktop and click Register Browser Hosts in Settings.")}</div>
       <div class="actions" style="justify-content:center;flex-wrap:wrap;">
         <button class="btn btn-primary" id="btn-retry">Retry Connection</button>
         <button class="btn" id="btn-reset-pair">Reset &amp; Re-Pair</button>
@@ -189,8 +189,8 @@ function renderDisabled() {
   app.innerHTML = `
     <div class="state-card">
       <div class="state-title">Browser Integration Disabled</div>
-      <div class="state-desc">Open IronVault Desktop → <strong>Settings → Local Browser Extension</strong> and enable the offline bridge.</div>
-      <button class="btn btn-primary" id="btn-wake">Open IronVault Settings</button>
+      <div class="state-desc">Open KeyAnvil Desktop → <strong>Settings → Local Browser Extension</strong> and enable the offline bridge.</div>
+      <button class="btn btn-primary" id="btn-wake">Open KeyAnvil Settings</button>
     </div>
   `;
   document.getElementById("btn-wake").onclick = async () => {
@@ -204,10 +204,10 @@ function renderLocked() {
   const app = document.getElementById("app");
   app.innerHTML = `
     <div class="state-card">
-      <div class="state-title">IronVault Is Locked</div>
-      <div class="state-desc">Unlock IronVault desktop with your Master Password or Windows Hello to autofill passwords, cards, identities, and 2FA codes.</div>
+      <div class="state-title">KeyAnvil Is Locked</div>
+      <div class="state-desc">Unlock KeyAnvil desktop with your Master Password or Windows Hello to autofill passwords, cards, identities, and 2FA codes.</div>
       <div class="actions" style="justify-content:center;">
-        <button class="btn btn-primary" id="btn-unlock">Open &amp; Unlock IronVault</button>
+        <button class="btn btn-primary" id="btn-unlock">Open &amp; Unlock KeyAnvil</button>
         <button class="btn" id="btn-refresh">Refresh</button>
       </div>
     </div>
@@ -225,8 +225,8 @@ function renderUnpaired(activePairing) {
   if (activePairing && activePairing.status === "pending") {
     app.innerHTML = `
       <div class="state-card">
-        <div class="state-title">Approve Pairing in IronVault</div>
-        <div class="state-desc">Confirm that this 6-digit code matches the popup inside IronVault Desktop, then click <strong>Approve Pairing</strong>:</div>
+        <div class="state-title">Approve Pairing in KeyAnvil</div>
+        <div class="state-desc">Confirm that this 6-digit code matches the popup inside KeyAnvil Desktop, then click <strong>Approve Pairing</strong>:</div>
         <div class="code-box">${esc(activePairing.verification_code)}</div>
         <div class="state-desc">Waiting for approval over offline Windows pipe…</div>
         <div class="actions" style="justify-content:center;margin-top:8px;">
@@ -248,7 +248,7 @@ function renderUnpaired(activePairing) {
       if (myGen !== pairPollGeneration) return;
       if (p && p.status === "approved") {
         stopPairPolling();
-        showToast("Paired with IronVault!");
+        showToast("Paired with KeyAnvil!");
         void boot();
         return;
       }
@@ -266,9 +266,9 @@ function renderUnpaired(activePairing) {
 
   app.innerHTML = `
     <div class="state-card">
-      <div class="state-title">Pair Extension with IronVault</div>
+      <div class="state-title">Pair Extension with KeyAnvil</div>
       <div class="state-desc">Establishes an AES-256-GCM encrypted session over Windows Native Messaging (100% offline, zero cloud).</div>
-      <button class="btn btn-primary" id="btn-pair">Pair with IronVault</button>
+      <button class="btn btn-primary" id="btn-pair">Pair with KeyAnvil</button>
     </div>
   `;
   const pairBtn = document.getElementById("btn-pair");
@@ -279,7 +279,7 @@ function renderUnpaired(activePairing) {
     const resp = await sendBg({ type: "start_pairing" });
     if (!resp || !resp.ok) {
       pairBtn.disabled = false;
-      pairBtn.textContent = "Pair with IronVault";
+      pairBtn.textContent = "Pair with KeyAnvil";
       showToast((resp && resp.message) || "Could not start pairing", true);
       return;
     }
@@ -313,7 +313,7 @@ async function renderUnlocked() {
     html += `
       <div class="save-banner">
         <div class="item-title">Site Access Required for Autofill</div>
-        <div class="item-sub">Firefox requires explicit permission before IronVault can autofill web pages.</div>
+        <div class="item-sub">Firefox requires explicit permission before KeyAnvil can autofill web pages.</div>
         <div class="actions">
           <button class="btn btn-primary" id="btn-grant-hosts">Grant Site Access</button>
         </div>
@@ -326,7 +326,7 @@ async function renderUnlocked() {
     const isUpd = ps.mode === "update";
     html += `
       <div class="save-banner">
-        <div class="item-title">${isUpd ? "Update Saved Password?" : "Save New Login to IronVault?"}</div>
+        <div class="item-title">${isUpd ? "Update Saved Password?" : "Save New Login to KeyAnvil?"}</div>
         <div class="item-sub">${esc(ps.existing_title || ps.suggested_title || hostLabel)} • ${esc(ps.username || "(no username)")}</div>
         <div class="actions">
           <button class="btn btn-emerald" id="btn-save-pending">${isUpd ? "Update" : "Save"}</button>
@@ -383,7 +383,7 @@ async function renderUnlocked() {
         tabId: activeTab ? activeTab.id : null,
       });
       if (r && r.ok) {
-        showToast(r.action === "updated" ? "Password updated in IronVault" : "Saved to IronVault");
+        showToast(r.action === "updated" ? "Password updated in KeyAnvil" : "Saved to KeyAnvil");
         void boot();
       } else {
         showToast((r && r.message) || "Save failed", true);
@@ -410,7 +410,7 @@ async function renderUnlocked() {
       content.innerHTML = `
         <div class="state-card">
           <div class="state-title">No Matching Logins</div>
-          <div class="state-desc">No saved logins match <strong>${esc(hostLabel)}</strong>. Sign in normally and IronVault will offer to save it.</div>
+          <div class="state-desc">No saved logins match <strong>${esc(hostLabel)}</strong>. Sign in normally and KeyAnvil will offer to save it.</div>
         </div>
       `;
       return;
@@ -521,7 +521,7 @@ async function renderUnlocked() {
       cachedCards = Array.isArray(r.cards) ? r.cards : [];
     }
     if (cachedCards.length === 0) {
-      content.innerHTML = `<div class="state-card"><div class="state-desc">No payment cards stored in IronVault.</div></div>`;
+      content.innerHTML = `<div class="state-card"><div class="state-desc">No payment cards stored in KeyAnvil.</div></div>`;
       return;
     }
     content.innerHTML = cachedCards
@@ -582,7 +582,7 @@ async function renderUnlocked() {
       cachedIdentities = Array.isArray(r.identities) ? r.identities : [];
     }
     if (cachedIdentities.length === 0) {
-      content.innerHTML = `<div class="state-card"><div class="state-desc">No identities stored in IronVault.</div></div>`;
+      content.innerHTML = `<div class="state-card"><div class="state-desc">No identities stored in KeyAnvil.</div></div>`;
       return;
     }
     content.innerHTML = cachedIdentities

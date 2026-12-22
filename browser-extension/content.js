@@ -606,7 +606,7 @@
     const shadow = host.attachShadow({ mode: "closed" });
 
     const isUpdate = mode === "update";
-    const heading = isUpdate ? "Update password in IronVault?" : "Save login to IronVault?";
+    const heading = isUpdate ? "Update password in KeyAnvil?" : "Save login to KeyAnvil?";
     const btnText = isUpdate ? "Update Password" : "Save Login";
 
     shadow.innerHTML = `
@@ -695,7 +695,7 @@
       } else {
         btn.disabled = false;
         btn.textContent = btnText;
-        errEl.textContent = (res && res.message) || "Could not save login to IronVault.";
+        errEl.textContent = (res && res.message) || "Could not save login to KeyAnvil.";
         errEl.style.display = "block";
       }
     });

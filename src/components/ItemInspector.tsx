@@ -1076,7 +1076,7 @@ export function ItemInspector({
                       type="button"
                       disabled={qrScanBusy}
                       onClick={() => void handleScanTotpQr("screen")}
-                      title="Hide IronVault briefly and scan a 2FA QR code currently visible on your screen"
+                      title="Hide KeyAnvil briefly and scan a 2FA QR code currently visible on your screen"
                       className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50 cursor-pointer"
                     >
                       <Scan className="h-3 w-3" />

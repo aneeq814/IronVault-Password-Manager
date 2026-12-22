@@ -1360,7 +1360,7 @@ impl VaultManager {
             return Err(AuthError::Hello(HelloError::Unavailable(avail.message)));
         }
         request_windows_hello_verification(
-            "Verify your identity to enable Windows Hello for IronVault",
+            "Verify your identity to enable Windows Hello for KeyAnvil",
         )?;
         self.finalize_enable_windows_hello(&token, require_master_on_launch, avail)
     }
@@ -1568,7 +1568,7 @@ impl VaultManager {
     /// Unlocks the vault directly via Windows Hello consent + DPAPI-protected unlock blob.
     pub fn unlock_with_windows_hello(&mut self) -> Result<UnlockStepResult, AuthError> {
         let vp = self.prepare_windows_hello_unlock()?;
-        request_windows_hello_verification("Unlock IronVault with Windows Hello")?;
+        request_windows_hello_verification("Unlock KeyAnvil with Windows Hello")?;
         self.complete_windows_hello_unlock(&vp)
     }
 

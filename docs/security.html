@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KeyAnvil Security Architecture — Argon2id, AES-256-GCM &amp; Zero-Network Verification</title>
+  <meta name="description" content="Technical deep dive into KeyAnvil's offline security architecture: Rust cryptography (Argon2id, HKDF-SHA256, AES-256-GCM), zero HTTP crates, Windows screen shield, and Named Pipe browser bridge." />
+  <meta name="keywords" content="KeyAnvil, KeyAnvil security architecture, Rust password manager cryptography, Argon2id AES-256-GCM vault, WDA_EXCLUDEFROMCAPTURE, Windows Named Pipes Native Messaging, offline password manager verification" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <link rel="canonical" href="https://aneeq814.github.io/IronVault-Password-Manager/security.html" />
+  <link rel="icon" type="image/x-icon" href="favicon.ico" />
+  <link rel="icon" type="image/png" href="icon.png" />
+
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="KeyAnvil Security Architecture — Zero-Network Offline Cryptography in Rust" />
+  <meta property="og:description" content="How KeyAnvil protects secrets locally using Argon2id, AES-256-GCM with AAD, memory zeroization, Win32 hardening, and owner-scoped Windows Named Pipes." />
+  <meta property="og:url" content="https://aneeq814.github.io/IronVault-Password-Manager/security.html" />
+  <meta property="og:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/health-audit.png" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="KeyAnvil Security Architecture (Rust + Tauri v2)" />
+  <meta name="twitter:description" content="Zero HTTP crates, Argon2id + AES-256-GCM, WDA_EXCLUDEFROMCAPTURE, and owner-scoped Windows Named Pipe browser autofill." />
+  <meta name="twitter:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/health-audit.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "KeyAnvil Security Architecture — Argon2id, AES-256-GCM & Zero-Network Verification",
+    "author": {
+      "@type": "Person",
+      "name": "Muhammad Aneeq Khan",
+      "url": "https://github.com/aneeq814"
+    },
+    "about": "Offline desktop password manager cryptography and Windows security hardening",
+    "url": "https://aneeq814.github.io/IronVault-Password-Manager/security.html"
+  }
+  </script>
+
+  <link rel="stylesheet" href="pages.css" />
+</head>
+<body>
+  <div class="bg-mesh" aria-hidden="true"></div>
+
+  <header>
+    <div class="container nav">
+      <a href="./" class="brand" aria-label="KeyAnvil Home">
+        <img src="icon.png" alt="KeyAnvil icon" width="30" height="30" />
+        <span>KeyAnvil</span>
+        <span class="brand-tag">v1.2.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Guide navigation">
+        <a href="./">Home</a>
+        <a href="comparison.html">Comparison</a>
+        <a href="security.html" class="active">Security</a>
+        <a href="migration-guide.html">Migration Guide</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-secondary btn-sm" href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/aneeq814/IronVault-Password-Manager/releases/latest">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="./">KeyAnvil</a> <span>/</span> <span>Security Architecture</span>
+    </nav>
+
+    <div class="page-hero">
+      <span class="eyebrow">Cryptographic &amp; OS Design</span>
+      <h1>KeyAnvil Security Architecture</h1>
+      <p class="lead">
+        Don't take "100% offline" on faith. Every cryptographic primitive, memory-safety guard, Windows hardening API, and browser IPC boundary in KeyAnvil is inspectable in Rust source code.
+      </p>
+    </div>
+
+    <section>
+      <h2>1. Verifiable Zero-Network Guarantee</h2>
+      <p>
+        KeyAnvil is engineered so it <strong>cannot phone home</strong>. Inspecting <code>src-tauri/Cargo.toml</code> confirms there are zero HTTP client crates (no <code>reqwest</code>, <code>ureq</code>, <code>hyper</code>, or <code>curl</code>), and <code>tokio</code> is compiled with <code>features = ["sync"]</code> only—no network runtime features.
+      </p>
+      <p>
+        On the frontend, WebView2 is restricted by a strict Content Security Policy in <code>src-tauri/tauri.conf.json</code>:
+      </p>
+      <pre><code>connect-src ipc: http://ipc.localhost https://ipc.localhost; form-action 'none'; object-src 'none';</code></pre>
+      <div class="callout">
+        <strong>Verify it yourself:</strong> Disconnect your PC from the internet—or create an outbound Windows Defender Firewall block rule for <code>ironvault.exe</code>—and every feature (vault unlock, TOTP QR scanning, encrypted video playback, offline HIBP audit, and browser autofill) continues operating identically.
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Vault Cryptography &amp; Memory Hygiene</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Key Derivation &amp; Authenticated Encryption</h3>
+          <ul class="list-clean">
+            <li><strong>KDF:</strong> <code>Argon2id</code> (64 MiB memory, 3 iterations, 4 lanes by default) with random 256-bit salts and optional Keyfile mixing.</li>
+            <li><strong>Subkeys:</strong> <code>HKDF-SHA256</code> separates vault, media, attachment, and backup encryption keys.</li>
+            <li><strong>AEAD:</strong> <code>AES-256-GCM</code> with canonical header metadata bound as Additional Authenticated Data (AAD) to prevent header tampering.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>In-Memory Protection &amp; Access Controls</h3>
+          <ul class="list-clean">
+            <li><strong>Zeroization:</strong> Master keys, decrypted buffers, and TOTP secrets use <code>zeroize</code> and <code>secrecy</code> so key material is wiped on drop and on vault lock.</li>
+            <li><strong>Per-Item Re-prompt:</strong> Protected items remain redacted in Rust until the Master Password is re-verified (15-second clearance window).</li>
+            <li><strong>Rate Limiting &amp; 2FA:</strong> Exponential backoff on failed unlocks plus optional Vault TOTP with replay protection and single-use recovery codes.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Windows OS Hardening</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Display &amp; Clipboard Defenses</h3>
+          <ul class="list-clean">
+            <li><strong>Anti-Screen-Capture Shield:</strong> Calls <code>SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)</code> by default to block screenshots and screen-recording tools.</li>
+            <li><strong>Protected Clipboard:</strong> Marks copied secrets to exclude them from Windows Clipboard History (<code>Win+V</code>) and Cloud Clipboard, then automatically clears them on timeout.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Session Locking &amp; Windows Hello</h3>
+          <ul class="list-clean">
+            <li><strong>Auto-Lock Monitors:</strong> Locks automatically on app idle, OS-wide inactivity, <code>Win+L</code> session lock, fast user switch, sleep/hibernate, or minimize to tray.</li>
+            <li><strong>Windows Hello (Opt-In):</strong> Uses WinRT <code>UserConsentVerifier</code> + user-scoped Windows DPAPI (<code>hello.bin</code>) with configurable Master Password requirement on fresh launch.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>4. Local Browser Bridge (Zero Open TCP Ports)</h2>
+      <p>
+        Instead of exposing a localhost HTTP/WebSocket port that any local process or webpage could probe, KeyAnvil's browser extension communicates through <strong>Windows Native Messaging</strong> bridged to an <strong>owner-scoped Windows Named Pipe</strong> inside <code>src-tauri/src/browser_bridge.rs</code>:
+      </p>
+      <ul class="list-clean">
+        <li><strong>Visual Pairing:</strong> First connection requires confirming a 6-digit verification code (120-second TTL) inside the desktop app.</li>
+        <li><strong>End-to-End Message Encryption:</strong> Requests and responses are encrypted with <code>AES-256-GCM</code> using the per-browser paired key, with timestamp skew checks (<code>±120s</code>) and a 10,000-entry replay cache.</li>
+        <li><strong>Anti-Phishing Domain Matching:</strong> Credentials are matched strictly against parsed origins—never filled onto lookalike domains.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>5. Encrypted Media, Attachments &amp; Backups</h2>
+      <ul class="list-clean">
+        <li><strong>Encrypted Media Vault (<code>.ivblob</code> / <code>.ivthumb</code>):</strong> Photos and videos are stored as chunked AES-256-GCM blobs and streamed via an in-memory HTTP Range handler—supporting video seeking without writing decrypted temp files to disk.</li>
+        <li><strong>Document Attachments (<code>.ivatt</code>):</strong> Attach PDFs, IDs, or certificates up to 50 MB with metadata AAD and in-app preview.</li>
+        <li><strong>Full Encrypted Backups (<code>.ivbackup</code> v2):</strong> Streams vault, media, attachments, and a SHA-256 manifest into an Argon2id + AES-256-GCM bundle, with staged verification and an automatic pre-restore snapshot.</li>
+      </ul>
+
+      <div class="callout callout-amber">
+        <strong>Transparency &amp; Audit Status:</strong> KeyAnvil (formerly IronVault) is an independent MIT-licensed open-source project and has <strong>not</strong> yet undergone a formal third-party cryptographic audit. You can inspect the entire codebase, verify release SHA-256 hashes (and GitHub build provenance attestations on v1.2.1+), or build directly from source via <code>npm run tauri build</code>. Report security issues privately via <a href="https://github.com/aneeq814/IronVault-Password-Manager/security/advisories" target="_blank" rel="noopener noreferrer" style="color: var(--cyan); text-decoration: underline;">GitHub Security Advisories</a>.
+      </div>
+    </section>
+
+    <div class="cta-box">
+      <div>
+        <h2 style="margin-bottom: 6px;">Inspect the Source or Build It Yourself</h2>
+        <p style="margin: 0;">Every cryptographic module lives in <code>src-tauri/src/</code> under the MIT License.</p>
+      </div>
+      <div class="cta-actions">
+        <a class="btn btn-primary" href="https://github.com/aneeq814/IronVault-Password-Manager/tree/main/src-tauri/src" target="_blank" rel="noopener noreferrer">Browse Rust Source</a>
+        <a class="btn btn-secondary" href="comparison.html">Compare Alternatives</a>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong style="color: var(--text);">KeyAnvil Password Manager</strong> · Built by
+        <a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">Muhammad Aneeq Khan (@aneeq814)</a>
+      </div>
+      <div class="footer-links">
+        <a href="./">Home</a>
+        <a href="comparison.html">Comparison</a>
+        <a href="migration-guide.html">Migration Guide</a>
+        <a href="https://github.com/aneeq814/IronVault-Password-Manager/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -48,7 +48,7 @@ pub enum BrowserBridgeError {
     Crypto(String),
     #[error("Windows Native Messaging host error: {0}")]
     Registry(String),
-    #[error("IronVault desktop app is not running")]
+    #[error("KeyAnvil desktop app is not running")]
     NotRunning,
 }
 
@@ -785,21 +785,21 @@ fn handle_pair_request(
         return json!({
             "ok": false,
             "error": "VAULT_LOCKED",
-            "message": "Unlock IronVault desktop first before pairing your browser extension."
+            "message": "Unlock KeyAnvil desktop first before pairing your browser extension."
         });
     }
     if !is_enabled {
         return json!({
             "ok": false,
             "error": "INTEGRATION_DISABLED",
-            "message": "Enable Browser Integration in IronVault Settings first."
+            "message": "Enable Browser Integration in KeyAnvil Settings first."
         });
     }
 
     let client_name = req
         .get("client_name")
         .and_then(|v| v.as_str())
-        .unwrap_or("IronVault Browser Extension")
+        .unwrap_or("KeyAnvil Browser Extension")
         .chars()
         .take(80)
         .collect::<String>();
@@ -844,7 +844,7 @@ fn handle_pair_request(
             return json!({
                 "ok": false,
                 "error": "TOO_MANY_PENDING_PAIRS",
-                "message": "Too many pending pairing requests. Please approve or deny existing requests in IronVault first."
+                "message": "Too many pending pairing requests. Please approve or deny existing requests in KeyAnvil first."
             });
         }
         st.pending_pairs.insert(
@@ -970,7 +970,7 @@ fn handle_encrypted_request(
                     "ok": false,
                     "error": "VAULT_LOCKED",
                     "locked": true,
-                    "message": "IronVault is locked. Unlock IronVault desktop to continue."
+                    "message": "KeyAnvil is locked. Unlock KeyAnvil desktop to continue."
                 });
             }
         };
@@ -979,7 +979,7 @@ fn handle_encrypted_request(
             return json!({
                 "ok": false,
                 "error": "INTEGRATION_DISABLED",
-                "message": "Browser Integration is disabled in IronVault Settings."
+                "message": "Browser Integration is disabled in KeyAnvil Settings."
             });
         }
 
@@ -1087,7 +1087,7 @@ fn dispatch_inner_action(
                 return json!({
                     "ok": false,
                     "error": "INTEGRATION_DISABLED",
-                    "message": "Browser Integration is disabled in IronVault Settings."
+                    "message": "Browser Integration is disabled in KeyAnvil Settings."
                 });
             }
             let Some(c) = s
@@ -1109,7 +1109,7 @@ fn dispatch_inner_action(
                 "ok": false,
                 "error": "VAULT_LOCKED",
                 "locked": true,
-                "message": "IronVault is locked. Unlock IronVault desktop to continue."
+                "message": "KeyAnvil is locked. Unlock KeyAnvil desktop to continue."
             });
         }
     }
@@ -1211,7 +1211,7 @@ fn dispatch_inner_action(
                     return json!({
                         "ok": false,
                         "error": "REPROMPT_REQUIRED",
-                        "message": "This item requires Master Password re-verification inside IronVault desktop."
+                        "message": "This item requires Master Password re-verification inside KeyAnvil desktop."
                     });
                 }
                 Err(AuthError::Locked | AuthError::TotpRequired) => {
@@ -1284,7 +1284,7 @@ fn dispatch_inner_action(
                     return json!({
                         "ok": false,
                         "error": "REPROMPT_REQUIRED",
-                        "message": "Master Password re-verification required inside IronVault desktop."
+                        "message": "Master Password re-verification required inside KeyAnvil desktop."
                     });
                 }
                 Err(AuthError::Locked | AuthError::TotpRequired) => {
@@ -1362,7 +1362,7 @@ fn dispatch_inner_action(
                     return json!({
                         "ok": false,
                         "error": "REPROMPT_REQUIRED",
-                        "message": "Master Password re-verification required inside IronVault desktop."
+                        "message": "Master Password re-verification required inside KeyAnvil desktop."
                     });
                 }
                 Err(AuthError::Locked | AuthError::TotpRequired) => {
@@ -1421,7 +1421,7 @@ fn dispatch_inner_action(
                     return json!({
                         "ok": false,
                         "error": "REPROMPT_REQUIRED",
-                        "message": "Master Password re-verification required inside IronVault desktop."
+                        "message": "Master Password re-verification required inside KeyAnvil desktop."
                     });
                 }
                 Err(AuthError::Locked | AuthError::TotpRequired) => {
@@ -2115,7 +2115,7 @@ mod win_pipe {
                 serde_json::to_vec(&json!({
                     "ok": false,
                     "error": "IRONVAULT_NOT_RUNNING",
-                    "message": "IronVault desktop app is not running. Launch IronVault to connect."
+                    "message": "KeyAnvil desktop app is not running. Launch KeyAnvil to connect."
                 }))
                 .unwrap()
             };
@@ -2304,7 +2304,7 @@ mod win_pipe {
 
         let chromium_manifest = json!({
             "name": NATIVE_HOST_NAME,
-            "description": "IronVault 100% Offline Local Password Manager Bridge",
+            "description": "KeyAnvil 100% Offline Local Password Manager Bridge",
             "path": exe_str,
             "type": "stdio",
             "allowed_origins": allowed_origins
@@ -2316,7 +2316,7 @@ mod win_pipe {
 
         let firefox_manifest = json!({
             "name": NATIVE_HOST_NAME,
-            "description": "IronVault 100% Offline Local Password Manager Bridge",
+            "description": "KeyAnvil 100% Offline Local Password Manager Bridge",
             "path": exe_str,
             "type": "stdio",
             "allowed_extensions": [FIREFOX_ADDON_ID]

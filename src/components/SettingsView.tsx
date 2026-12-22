@@ -566,9 +566,9 @@ export function SettingsView({
     if (backupBusy) return;
     try {
       const dest = await api.pickSaveFile(
-        "Save Full Encrypted IronVault Backup (.ivbackup)",
-        `IronVault-Backup-${new Date().toISOString().slice(0, 10)}.ivbackup`,
-        "IronVault Full Backup",
+        "Save Full Encrypted KeyAnvil Backup (.ivbackup)",
+        `KeyAnvil-Backup-${new Date().toISOString().slice(0, 10)}.ivbackup`,
+        "KeyAnvil Full Backup",
         ["ivbackup"],
       );
       if (!dest) return;
@@ -617,8 +617,8 @@ export function SettingsView({
     if (restoreBusy) return;
     try {
       const p = await api.pickOpenFile(
-        "Select IronVault Backup Bundle (.ivbackup)",
-        "IronVault Full Backup",
+        "Select KeyAnvil Backup Bundle (.ivbackup)",
+        "KeyAnvil Full Backup",
         ["ivbackup"],
       );
       if (p) {
@@ -941,7 +941,7 @@ export function SettingsView({
         : format === "bitwarden_csv"
           ? "Bitwarden CSV"
           : format === "ironvault_protected_json"
-            ? "IronVault Protected JSON"
+            ? "KeyAnvil Protected JSON"
             : "KeePass / KeePassXC CSV";
     setImportBusy(true);
     try {
@@ -987,7 +987,7 @@ export function SettingsView({
       const res = await api.importFromFile("ironvault_protected_json", path, false, pw);
       setProtectedJsonModalPath(null);
       await onRefreshAll();
-      onToast(`Decrypted and imported ${res.imported_count} item(s) from IronVault Protected JSON`);
+      onToast(`Decrypted and imported ${res.imported_count} item(s) from KeyAnvil Protected JSON`);
     } catch (err) {
       onToast(String(err), "error");
     } finally {
@@ -1039,9 +1039,9 @@ export function SettingsView({
       const dest =
         kind === "vault"
           ? await api.pickSaveFile(
-              "Save Encrypted IronVault Backup",
-              `ironvault-backup-${new Date().toISOString().slice(0, 10)}.vault`,
-              "IronVault Backup",
+              "Save Encrypted KeyAnvil Backup",
+              `keyanvil-backup-${new Date().toISOString().slice(0, 10)}.vault`,
+              "KeyAnvil Backup",
               ["vault"],
             )
           : await api.pickSaveFile(
@@ -1670,7 +1670,7 @@ export function SettingsView({
               click <strong>Load unpacked</strong> on the <code className="font-mono text-zinc-300">browser-extension/</code> folder
               (in Firefox, load <code className="font-mono text-zinc-300">manifest.firefox.json</code> in{" "}
               <code className="font-mono text-zinc-300">about:debugging</code>).
-              3) Click the IronVault extension icon and click <strong>Pair with IronVault</strong>.
+              3) Click the KeyAnvil extension icon and click <strong>Pair with KeyAnvil</strong>.
             </p>
           </div>
 
@@ -1696,7 +1696,7 @@ export function SettingsView({
             </div>
             {pairedClients.length === 0 ? (
               <div className="rounded-lg border border-dashed border-zinc-800 px-3 py-2.5 text-[11px] text-zinc-500">
-                No browser extensions paired yet. Pairing requires approving a 6-digit verification code in IronVault.
+                No browser extensions paired yet. Pairing requires approving a 6-digit verification code in KeyAnvil.
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -1788,7 +1788,7 @@ export function SettingsView({
                 <option value={1800}>30 minutes</option>
               </select>
               <p className="mt-1 text-[10px] text-zinc-500">
-                Locks IronVault after this period of inactivity in IronVault (or system-wide idle). Saves immediately.
+                Locks KeyAnvil after this period of inactivity in KeyAnvil (or system-wide idle). Saves immediately.
               </p>
             </div>
 
@@ -2235,7 +2235,7 @@ export function SettingsView({
                   onClick={() => void handleImport("ironvault_protected_json")}
                   className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-left text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
                 >
-                  Import IronVault Protected JSON…
+                  Import KeyAnvil / IronVault Protected JSON…
                 </button>
               </div>
             </div>
@@ -2293,7 +2293,7 @@ export function SettingsView({
         </section>
 
         <footer className="rounded-xl border border-zinc-800/80 bg-zinc-900/30 px-4 py-3 flex items-center justify-between text-xs text-zinc-500">
-          <span>IronVault v1.2.0 — Personal Offline Password Manager</span>
+          <span>KeyAnvil v1.2.0 — Personal Offline Password Manager</span>
           <span>
             Made by <strong className="font-medium text-zinc-300">Muhammad Aneeq Khan</strong>
           </span>
@@ -2436,7 +2436,7 @@ export function SettingsView({
           >
             <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
               <Upload className="h-4 w-4 text-emerald-400" />
-              Import IronVault Protected JSON
+              Import KeyAnvil Protected JSON
             </div>
             <div className="truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-400">
               {protectedJsonModalPath}
@@ -2858,7 +2858,7 @@ export function SettingsView({
               Verify & Restore Full Backup
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              IronVault verifies the GCM tag and every file&apos;s SHA-256 checksum before snapshotting your current data into{" "}
+              KeyAnvil verifies the GCM tag and every file&apos;s SHA-256 checksum before snapshotting your current data into{" "}
               <code className="font-mono text-zinc-200">pre-restore-backup/</code> and restoring atomically. The vault will lock afterwards so you unlock fresh.
             </p>
             <div className="truncate rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-400">

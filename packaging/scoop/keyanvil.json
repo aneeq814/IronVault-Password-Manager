@@ -1,0 +1,33 @@
+{
+    "version": "1.2.0",
+    "description": "KeyAnvil — Hardened, 100% offline open-source desktop password manager for Windows built with Rust and Tauri v2",
+    "homepage": "https://aneeq814.github.io/IronVault-Password-Manager/",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe#/dl.7z",
+            "hash": "1b4ec353d8b41418c95c7806fe5994f8fb27dbf309347ef520085d647cce3827"
+        }
+    },
+    "pre_install": "Remove-Item \"$dir\\`$PLUGINSDIR\", \"$dir\\uninstall.exe\" -Force -Recurse -ErrorAction SilentlyContinue",
+    "bin": "ironvault.exe",
+    "shortcuts": [
+        [
+            "ironvault.exe",
+            "KeyAnvil"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/aneeq814/IronVault-Password-Manager"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v$version/KeyAnvil_$version_x64-setup.exe#/dl.7z",
+                "hash": {
+                    "url": "$baseurl/SHA256SUMS.txt"
+                }
+            }
+        }
+    }
+}

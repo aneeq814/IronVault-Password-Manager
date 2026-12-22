@@ -90,7 +90,7 @@ export function UnlockScreen({
   const handleSwitchVault = async () => {
     if (busy || helloBusy) return;
     try {
-      const picked = await api.pickOpenFile("Select IronVault File", "IronVault", ["vault"]);
+      const picked = await api.pickOpenFile("Select KeyAnvil File", "KeyAnvil", ["vault"]);
       if (picked) {
         await api.setVaultPath(picked);
         setKeyfilePath("");
@@ -262,7 +262,7 @@ export function UnlockScreen({
             )}
           </div>
           <h1 className="mt-4 text-xl font-semibold tracking-tight text-zinc-100">
-            {isPendingTotp ? "Google Authenticator 2FA" : "Unlock IronVault"}
+            {isPendingTotp ? "Google Authenticator 2FA" : "Unlock KeyAnvil"}
           </h1>
           <p className="mt-1 text-xs text-zinc-400">
             {isPendingTotp

@@ -908,7 +908,7 @@ pub async fn pick_open_media_files(app: AppHandle) -> Result<Vec<String>, String
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .set_title("Import Photos & Videos into IronVault")
+        .set_title("Import Photos & Videos into KeyAnvil")
         .add_filter(
             "Photos & Videos",
             &[
@@ -1238,7 +1238,7 @@ pub async fn enable_windows_hello(
         }
         request_windows_hello_verification_for_window(
             hwnd_raw,
-            "Verify your identity to enable Windows Hello for IronVault",
+            "Verify your identity to enable Windows Hello for KeyAnvil",
         )
         .map_err(|e| e.to_string())?;
 
@@ -1286,7 +1286,7 @@ pub async fn unlock_with_windows_hello(
         if !avail.available {
             return Err(HelloError::Unavailable(avail.message).to_string());
         }
-        request_windows_hello_verification_for_window(hwnd_raw, "Unlock IronVault")
+        request_windows_hello_verification_for_window(hwnd_raw, "Unlock KeyAnvil")
             .map_err(|e| e.to_string())?;
 
         // Phase 3: re-acquire mutex, verify vault path unchanged, unwrap DPAPI blob & complete unlock
@@ -1928,7 +1928,7 @@ pub fn install_browser_hosts(
     {
         let mgr = state.vault.lock().unwrap_or_else(|e| e.into_inner());
         if !mgr.is_unlocked() {
-            return Err("Unlock IronVault before registering browser native messaging hosts".into());
+            return Err("Unlock KeyAnvil before registering browser native messaging hosts".into());
         }
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
