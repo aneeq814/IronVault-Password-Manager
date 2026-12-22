@@ -1,6 +1,6 @@
 [package]
 name = "keyanvil"
-version = "1.2.0"
+version = "1.2.1"
 description = "KeyAnvil — Hardened 100% Offline Windows Password Manager"
 authors = ["Muhammad Aneeq Khan"]
 edition = "2021"

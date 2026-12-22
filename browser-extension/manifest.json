@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KeyAnvil — Offline Password Manager",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "100% offline password, card, identity & 2FA autofill connected to local KeyAnvil desktop via Windows Native Messaging.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA12Sawbznc+z5Ib3Ct4sorIDcxkkl213bI6stmAvomLhb91ccIpGTOW0ijlAISe52ul6hHL4T97q+WxovsYs3fJmmEitNYXd2phQL/oyVv1p3keLwN35cOAf8XBPEyN2dXFg5xYDyIolCFYPs+oh4Obl7ffVM22KK2VV2KCBF9vGi3mr9IJdp/Ps9wWKSJOQWIyqB5jNdTgKG0IKvE8e+nm/GqfpwyJr1ywEjI5yRGdox3VwMrcC2C3fJXNmSsva1pLcKRSy6oiVHEO3c4XiBn20+ufiht3YAu3PwLsaQddREPeiKV53T9BfDmKZ7JgpBGyybJjKfpfWgneP3xZL9AwIDAQAB",
   "icons": {

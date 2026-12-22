@@ -11,12 +11,12 @@ A hardened, **100% offline desktop password manager for Windows** built with **T
 
 ## Download & Install
 
-[![Download KeyAnvil for Windows](https://img.shields.io/badge/Download-KeyAnvil_v1.2.0_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe)
+[![Download KeyAnvil for Windows](https://img.shields.io/badge/Download-KeyAnvil_v1.2.1_(Windows_x64)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/KeyAnvil_1.2.1_x64-setup.exe)
 
-- **Windows 10/11 (64-bit) Installer:** [IronVault_1.2.0_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault_1.2.0_x64-setup.exe) (2.05 MB)
-- **Offline Browser Extension (Chrome / Edge / Brave / Firefox):** [IronVault-Browser-Extension-v1.2.0.zip](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.0/IronVault-Browser-Extension-v1.2.0.zip)
-- **All Releases (Evergreen Latest):** [GitHub Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases/latest)
-- **Installer SHA-256:** `1b4ec353d8b41418c95c7806fe5994f8fb27dbf309347ef520085d647cce3827`
+- **Windows 10/11 (64-bit) Installer:** [KeyAnvil_1.2.1_x64-setup.exe](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/KeyAnvil_1.2.1_x64-setup.exe) (~2.16 MB)
+- **Offline Browser Extension (Chrome / Edge / Brave):** [KeyAnvil-Browser-Extension-v1.2.1.zip](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/KeyAnvil-Browser-Extension-v1.2.1.zip)
+- **Offline Browser Extension (Firefox):** [KeyAnvil-Browser-Extension-Firefox-v1.2.1.zip](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/KeyAnvil-Browser-Extension-Firefox-v1.2.1.zip)
+- **Checksums & Build Provenance:** [SHA256SUMS.txt](https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/SHA256SUMS.txt) · [All Releases](https://github.com/aneeq814/IronVault-Password-Manager/releases/latest)
 
 ### Install via Scoop (PowerShell)
 ```powershell

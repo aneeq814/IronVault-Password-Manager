@@ -2293,7 +2293,7 @@ export function SettingsView({
         </section>
 
         <footer className="rounded-xl border border-zinc-800/80 bg-zinc-900/30 px-4 py-3 flex items-center justify-between text-xs text-zinc-500">
-          <span>KeyAnvil v1.2.0 — Personal Offline Password Manager</span>
+          <span>KeyAnvil v1.2.1 — Personal Offline Password Manager</span>
           <span>
             Made by <strong className="font-medium text-zinc-300">Muhammad Aneeq Khan</strong>
           </span>

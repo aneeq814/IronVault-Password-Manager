@@ -1080,7 +1080,7 @@ export default function App() {
                   label="Settings"
                 />
                 <div className="pt-2.5 px-2 text-[10px] leading-relaxed text-zinc-500">
-                  <div className="font-medium text-zinc-400">KeyAnvil v1.2.0</div>
+                  <div className="font-medium text-zinc-400">KeyAnvil v1.2.1</div>
                   <div>Made by Muhammad Aneeq Khan</div>
                 </div>
               </div>
