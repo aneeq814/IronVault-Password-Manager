@@ -591,7 +591,7 @@ pub fn export_blob_to_file(
     }
 
     // RAII guard ensures decrypted plaintext temp file is ALWAYS deleted if write OR fs::rename fails!
-    let mut tmp_guard = TempFileGuard::new(unique_sibling_tmp(dest_path, "ironvault"));
+    let mut tmp_guard = TempFileGuard::new(unique_sibling_tmp(dest_path, "keyanvil"));
     {
         let mut out = OpenOptions::new()
             .write(true)
@@ -697,7 +697,7 @@ mod tests {
 
     fn temp_media_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_media_test_{}_{}",
+            "keyanvil_media_test_{}_{}",
             label,
             uuid::Uuid::new_v4()
         ));

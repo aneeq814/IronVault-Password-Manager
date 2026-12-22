@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
 [![100% Offline](https://img.shields.io/badge/Network-100%25_Offline-emerald.svg)](SECURITY.md)
 
-A hardened, **100% offline desktop password manager for Windows** *(formerly IronVault)* built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, and **Tailwind CSS** — combining passwords, live TOTP 2FA with offline QR scanning, an encrypted photos & videos vault, and zero-port Named Pipe browser autofill in a ~2 MB native installer.
+A hardened, **100% offline desktop password manager for Windows** built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, and **Tailwind CSS** — combining passwords, live TOTP 2FA with offline QR scanning, an encrypted photos & videos vault, and zero-port Named Pipe browser autofill in a ~2 MB native installer.
 
 **Guides & Docs:** [Website](https://aneeq814.github.io/IronVault-Password-Manager/) · [KeyAnvil vs. KeePassXC & Bitwarden](https://aneeq814.github.io/IronVault-Password-Manager/comparison.html) · [Security Architecture](https://aneeq814.github.io/IronVault-Password-Manager/security.html) · [Offline Migration Guide](https://aneeq814.github.io/IronVault-Password-Manager/migration-guide.html)
 

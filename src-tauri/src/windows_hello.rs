@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn test_dpapi_hello_blob_roundtrip_and_tamper_rejection() {
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_hello_test_{}",
+            "keyanvil_hello_test_{}",
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&dir).unwrap();

@@ -28,9 +28,9 @@ use crate::vault::{
     BrowserPairedClient, ItemData, LoginData, PasswordHistoryEntry, VaultItem, MAX_PASSWORD_HISTORY,
 };
 
-pub const NATIVE_HOST_NAME: &str = "local.ironvault.browser";
+pub const NATIVE_HOST_NAME: &str = "local.keyanvil.browser";
 pub const DEFAULT_CHROMIUM_EXT_ID: &str = "jbhaijcndmfbikgfbkbbolahdafegefj";
-pub const FIREFOX_ADDON_ID: &str = "ironvault-browser@ironvault.local";
+pub const FIREFOX_ADDON_ID: &str = "keyanvil-browser@keyanvil.local";
 const MAX_FRAME_BYTES: usize = 1024 * 1024; // 1 MiB safety limit
 const MAX_TIMESTAMP_SKEW_SECS: u64 = 120;
 const PAIR_TTL_SECS: u64 = 120;
@@ -225,14 +225,14 @@ pub fn default_pipe_name() -> String {
                 }
             })
             .collect();
-        return format!(r"\\.\pipe\IronVault_BrowserBridge_v1_{}", clean);
+        return format!(r"\\.\pipe\KeyAnvil_BrowserBridge_v1_{}", clean);
     }
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
     let clean: String = user
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    format!(r"\\.\pipe\IronVault_BrowserBridge_v1_{}", clean)
+    format!(r"\\.\pipe\KeyAnvil_BrowserBridge_v1_{}", clean)
 }
 
 /// Extracts the browser-authenticated extension origin/ID from native messaging CLI arguments.
@@ -263,7 +263,7 @@ pub fn extract_cli_verified_extension_id(args: &[String]) -> Option<String> {
     None
 }
 
-/// Detects if `ironvault.exe` was spawned by Chrome, Edge, Brave, Firefox, or a test runner
+/// Detects if `keyanvil.exe` was spawned by Chrome, Edge, Brave, Firefox, or a test runner
 /// as a Native Messaging host (so we run the headless stdio proxy instead of the GUI app).
 pub fn is_native_messaging_invocation(args: &[String]) -> bool {
     args.iter().skip(1).any(|a| {
@@ -272,8 +272,8 @@ pub fn is_native_messaging_invocation(args: &[String]) -> bool {
             || low.starts_with("chrome-extension://")
             || low.starts_with("extension://")
             || low.starts_with("moz-extension://")
-            || low.ends_with("ironvault-host-firefox.json")
-            || low.ends_with("ironvault-host-chromium.json")
+            || low.ends_with("keyanvil-host-firefox.json")
+            || low.ends_with("keyanvil-host-chromium.json")
             || low == FIREFOX_ADDON_ID
     })
 }
@@ -629,11 +629,11 @@ pub fn match_url_domain(page_url: &str, saved_url: &str) -> Option<(&'static str
 // --- AES-256-GCM Authenticated Envelope Helpers (byte-for-byte compatible with WebCrypto) ---
 
 pub fn request_aad(client_id: &str, request_id: &str, timestamp: i64) -> String {
-    format!("ironvault-browser-v1|{}|{}|{}", client_id, request_id, timestamp)
+    format!("keyanvil-browser-v1|{}|{}|{}", client_id, request_id, timestamp)
 }
 
 pub fn response_aad(client_id: &str, request_id: &str) -> String {
-    format!("ironvault-browser-resp-v1|{}|{}", client_id, request_id)
+    format!("keyanvil-browser-resp-v1|{}|{}", client_id, request_id)
 }
 
 pub fn encrypt_envelope_json(
@@ -745,7 +745,7 @@ pub fn handle_bridge_request(
             };
             json!({
                 "ok": true,
-                "app": "IronVault",
+                "app": "KeyAnvil",
                 "version": env!("CARGO_PKG_VERSION"),
                 "locked": locked,
                 "enabled": enabled
@@ -1877,7 +1877,7 @@ mod win_pipe {
 
     impl OwnerSecurityDescriptor {
         /// Fail-closed protected DACL granting Generic All strictly to the current Windows user SID
-        /// (works cleanly even if IronVault is elevated as Administrator while browser is unelevated).
+        /// (works cleanly even if KeyAnvil is elevated as Administrator while browser is unelevated).
         fn new() -> Result<Self, BrowserBridgeError> {
             let sid = current_user_sid_string()?;
             let sddl = to_wide(&format!("D:P(A;;GA;;;{})", sid));
@@ -2041,7 +2041,7 @@ mod win_pipe {
         });
     }
 
-    /// Connects a Native Messaging proxy (or test client) to IronVault's Windows Named Pipe
+    /// Connects a Native Messaging proxy (or test client) to KeyAnvil's Windows Named Pipe
     /// and verifies the pipe server owner SID (defending against same-machine pipe squatting).
     pub fn connect_to_pipe(pipe_name: &str) -> Result<File, BrowserBridgeError> {
         let wide = to_wide(pipe_name);
@@ -2114,7 +2114,7 @@ mod win_pipe {
             let not_running = || {
                 serde_json::to_vec(&json!({
                     "ok": false,
-                    "error": "IRONVAULT_NOT_RUNNING",
+                    "error": "KEYANVIL_NOT_RUNNING",
                     "message": "KeyAnvil desktop app is not running. Launch KeyAnvil to connect."
                 }))
                 .unwrap()
@@ -2162,10 +2162,10 @@ mod win_pipe {
     // --- HKCU Native Messaging Host Registry Helpers ---
 
     const REG_PATHS: [(&str, &str); 4] = [
-        ("chrome", r"Software\Google\Chrome\NativeMessagingHosts\local.ironvault.browser"),
-        ("edge", r"Software\Microsoft\Edge\NativeMessagingHosts\local.ironvault.browser"),
-        ("brave", r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\local.ironvault.browser"),
-        ("firefox", r"Software\Mozilla\NativeMessagingHosts\local.ironvault.browser"),
+        ("chrome", r"Software\Google\Chrome\NativeMessagingHosts\local.keyanvil.browser"),
+        ("edge", r"Software\Microsoft\Edge\NativeMessagingHosts\local.keyanvil.browser"),
+        ("brave", r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\local.keyanvil.browser"),
+        ("firefox", r"Software\Mozilla\NativeMessagingHosts\local.keyanvil.browser"),
     ];
 
     fn set_hkcu_default_value(subkey: &str, value: &str) -> Result<(), BrowserBridgeError> {
@@ -2268,7 +2268,7 @@ mod win_pipe {
         let base = std::env::var("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."));
-        base.join("IronVault").join("browser")
+        base.join("KeyAnvil").join("browser")
     }
 
     pub fn write_and_register_hosts(
@@ -2278,8 +2278,8 @@ mod win_pipe {
         let dir = host_manifests_dir();
         fs::create_dir_all(&dir)?;
 
-        let chromium_manifest_path = dir.join("ironvault-host-chromium.json");
-        let firefox_manifest_path = dir.join("ironvault-host-firefox.json");
+        let chromium_manifest_path = dir.join("keyanvil-host-chromium.json");
+        let firefox_manifest_path = dir.join("keyanvil-host-firefox.json");
 
         let mut allowed_origins = vec![format!("chrome-extension://{}/", DEFAULT_CHROMIUM_EXT_ID)];
         let mut clean_extras = Vec::new();
@@ -2346,7 +2346,7 @@ mod win_pipe {
             delete_hkcu_key(reg_path);
         }
         let dir = host_manifests_dir();
-        for name in ["ironvault-host-chromium.json", "ironvault-host-firefox.json"] {
+        for name in ["keyanvil-host-chromium.json", "keyanvil-host-firefox.json"] {
             match fs::remove_file(dir.join(name)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -2358,8 +2358,8 @@ mod win_pipe {
 
     pub fn query_host_status(exe_path: &Path) -> BrowserHostInstallStatus {
         let dir = host_manifests_dir();
-        let cr_path = dir.join("ironvault-host-chromium.json");
-        let ff_path = dir.join("ironvault-host-firefox.json");
+        let cr_path = dir.join("keyanvil-host-chromium.json");
+        let ff_path = dir.join("keyanvil-host-firefox.json");
         let cr_str = strip_win_extended_prefix(&cr_path);
         let ff_str = strip_win_extended_prefix(&ff_path);
         let expected_exe = strip_win_extended_prefix(exe_path);
@@ -2507,7 +2507,7 @@ mod tests {
 
     fn make_test_vault_with_browser_enabled(label: &str) -> (PathBuf, Arc<Mutex<VaultManager>>) {
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_browser_test_{}_{}",
+            "keyanvil_browser_test_{}_{}",
             label,
             uuid::Uuid::new_v4()
         ));
@@ -2761,7 +2761,7 @@ mod tests {
         );
         assert_eq!(poll1["status"], "pending");
 
-        // User clicks Approve inside IronVault desktop
+        // User clicks Approve inside KeyAnvil desktop
         {
             let mut mgr = vault.lock().unwrap();
             let mut bst = bridge.lock().unwrap();
@@ -2948,7 +2948,7 @@ mod tests {
     fn test_live_windows_named_pipe_roundtrip() {
         let (dir, vault) = make_test_vault_with_browser_enabled("live_pipe");
         let bridge = Arc::new(Mutex::new(BrowserBridgeState::default()));
-        let pipe_name = format!(r"\\.\pipe\IronVault_TestPipe_{}", uuid::Uuid::new_v4().simple());
+        let pipe_name = format!(r"\\.\pipe\KeyAnvil_TestPipe_{}", uuid::Uuid::new_v4().simple());
 
         win_pipe::spawn_named_pipe_server(
             pipe_name.clone(),
@@ -2963,7 +2963,7 @@ mod tests {
         let resp_bytes = read_framed_message(&mut client).unwrap().unwrap();
         let resp: Value = serde_json::from_slice(&resp_bytes).unwrap();
         assert_eq!(resp["ok"], true);
-        assert_eq!(resp["app"], "IronVault");
+        assert_eq!(resp["app"], "KeyAnvil");
         assert_eq!(resp["locked"], false);
         assert_eq!(resp["enabled"], true);
 

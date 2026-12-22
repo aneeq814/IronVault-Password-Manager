@@ -539,7 +539,7 @@ fn validate_safe_filename_component(name: &str) -> Result<(), BackupError> {
     Ok(())
 }
 
-/// Strictly allowlists archive paths to ONLY IronVault bundle entries:
+/// Strictly allowlists archive paths to ONLY KeyAnvil bundle entries:
 /// - `manifest.json`
 /// - `personal.vault`
 /// - `media/<safe>.ivblob` | `media/<safe>.ivthumb`
@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn test_v2_chunked_streaming_backup_roundtrip_tamper_and_restore() {
         let root = std::env::temp_dir().join(format!(
-            "ironvault_backup_v2_test_{}",
+            "keyanvil_backup_v2_test_{}",
             uuid::Uuid::new_v4()
         ));
         let src_dir = root.join("src_vault");
@@ -1036,7 +1036,7 @@ mod tests {
         fs::write(src_dir.join("media").join("m1.ivblob"), &big_media).unwrap();
         fs::write(src_dir.join("attachments").join("a1.ivatt"), b"ENC_ATT_1").unwrap();
 
-        let backup_file = root.join("IronVault-Backup.ivbackup");
+        let backup_file = root.join("KeyAnvil-Backup.ivbackup");
         let mut saw_100 = false;
         let summary = create_full_backup_bundle_with_kdf(
             &src_vault,
@@ -1111,7 +1111,7 @@ mod tests {
     #[test]
     fn test_restore_wipes_pin_and_rejects_unmanifested_archive_files() {
         let root = std::env::temp_dir().join(format!(
-            "ironvault_backup_sec_reg_{}",
+            "keyanvil_backup_sec_reg_{}",
             uuid::Uuid::new_v4()
         ));
         let src_dir = root.join("src");

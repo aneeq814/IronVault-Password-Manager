@@ -453,7 +453,7 @@ export default function App() {
     }
   }, [status?.state, hasQueuedAutotype, queuedAutotypeTarget]);
 
-  // Report explicit in-app user interaction (throttled) so Rust enforces true IronVault inactivity auto-lock
+  // Report explicit in-app user interaction (throttled) so Rust enforces true KeyAnvil inactivity auto-lock
   useEffect(() => {
     if (!status || status.state === "locked") return;
     let lastSent = Date.now();

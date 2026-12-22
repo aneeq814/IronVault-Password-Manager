@@ -20,6 +20,7 @@ pnpm-debug.log*
 
 # Personal vault / keyfile / encrypted media / attachment / backup data (never commit)
 *.ironvault
+*.keyanvil
 *.vault
 *.bak
 *.keyfile

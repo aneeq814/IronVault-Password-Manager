@@ -1,5 +1,5 @@
 /**
- * IronVault Browser Bridge AES-256-GCM Envelope Crypto (WebCrypto)
+ * KeyAnvil Browser Bridge AES-256-GCM Envelope Crypto (WebCrypto)
  * Byte-for-byte interoperable with `src-tauri/src/browser_bridge.rs`.
  */
 (function (root) {
@@ -57,7 +57,7 @@
     const nonce = new Uint8Array(12);
     crypto.getRandomValues(nonce);
 
-    const aad = encoder.encode(`ironvault-browser-v1|${clientId}|${requestId}|${timestamp}`);
+    const aad = encoder.encode(`keyanvil-browser-v1|${clientId}|${requestId}|${timestamp}`);
     const plaintext = encoder.encode(JSON.stringify(innerPayload));
 
     const ctBuf = await crypto.subtle.encrypt(
@@ -92,7 +92,7 @@
       throw new Error("Invalid AES-GCM nonce length (expected 12 bytes)");
     }
     const ct = b64ToBytes(resp.ciphertext_b64);
-    const aad = encoder.encode(`ironvault-browser-resp-v1|${clientId}|${requestId}`);
+    const aad = encoder.encode(`keyanvil-browser-resp-v1|${clientId}|${requestId}`);
 
     const plainBuf = await crypto.subtle.decrypt(
       { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
@@ -109,7 +109,7 @@
     decryptResponseEnvelope,
   };
 
-  root.IronVaultCrypto = api;
+  root.KeyAnvilCrypto = api;
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
   }

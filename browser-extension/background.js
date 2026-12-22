@@ -1,18 +1,18 @@
 /**
- * IronVault Browser Extension Background Worker (Chrome / Edge / Brave / Firefox MV3)
- * Communicates strictly offline over Windows Native Messaging (`local.ironvault.browser`)
+ * KeyAnvil Browser Extension Background Worker (Chrome / Edge / Brave / Firefox MV3)
+ * Communicates strictly offline over Windows Native Messaging (`local.keyanvil.browser`)
  * with AES-256-GCM authenticated encryption.
  */
-if (typeof importScripts === "function" && !globalThis.IronVaultCrypto) {
+if (typeof importScripts === "function" && !globalThis.KeyAnvilCrypto) {
   importScripts("crypto.js");
 }
 
 const IS_FIREFOX_BROWSER_API = typeof browser !== "undefined" && typeof browser.runtime !== "undefined";
 const ext = IS_FIREFOX_BROWSER_API ? browser : chrome;
-const NATIVE_HOST_NAME = "local.ironvault.browser";
-const STORAGE_KEY = "ironvault_pairing_v1";
-const SESSION_ACTIVE_PAIRING_KEY = "ironvault_active_pairing_v1";
-const SESSION_PENDING_SAVES_KEY = "ironvault_pending_saves_v1";
+const NATIVE_HOST_NAME = "local.keyanvil.browser";
+const STORAGE_KEY = "keyanvil_pairing_v1";
+const SESSION_ACTIVE_PAIRING_KEY = "keyanvil_active_pairing_v1";
+const SESSION_PENDING_SAVES_KEY = "keyanvil_pending_saves_v1";
 const PENDING_SAVE_TTL_MS = 180_000;
 const ACTIVE_PAIRING_TTL_MS = 125_000;
 
@@ -422,7 +422,7 @@ async function sendEncryptedAction(innerPayload) {
 
   let encryptedReq;
   try {
-    encryptedReq = await globalThis.IronVaultCrypto.encryptRequestEnvelope(
+    encryptedReq = await globalThis.KeyAnvilCrypto.encryptRequestEnvelope(
       pairing.shared_key_b64,
       pairing.client_id,
       innerPayload,
@@ -457,7 +457,7 @@ async function sendEncryptedAction(innerPayload) {
   }
 
   try {
-    return await globalThis.IronVaultCrypto.decryptResponseEnvelope(
+    return await globalThis.KeyAnvilCrypto.decryptResponseEnvelope(
       pairing.shared_key_b64,
       pairing.client_id,
       requestId,
@@ -478,7 +478,7 @@ async function getBridgeOverview(tabUrl) {
     return {
       ok: false,
       state: "not_running",
-      error: (ping && ping.error) || "IRONVAULT_NOT_RUNNING",
+      error: (ping && ping.error) || "KEYANVIL_NOT_RUNNING",
       message:
         (ping && ping.message) ||
         "KeyAnvil desktop is not running or Native Messaging hosts are not registered yet.",

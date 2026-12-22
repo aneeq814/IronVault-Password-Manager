@@ -91,8 +91,8 @@ mod win_impl {
         WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
     };
 
-    const WM_IRONVAULT_WAKE: u32 = WM_APP + 42;
-    const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\IronVault_SingleInstance_Mutex_v1";
+    const WM_KEYANVIL_WAKE: u32 = WM_APP + 42;
+    const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\KeyAnvil_SingleInstance_Mutex_v1";
 
     type LockCallback = Arc<dyn Fn(&'static str) + Send + Sync>;
     type WakeCallback = Arc<dyn Fn() + Send + Sync>;
@@ -128,7 +128,7 @@ mod win_impl {
         }
     }
 
-    /// Signals the already-running IronVault instance to unminimize/show and focus its main window.
+    /// Signals the already-running KeyAnvil instance to unminimize/show and focus its main window.
     pub fn signal_existing_instance_to_wake() {
         unsafe {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -136,11 +136,11 @@ mod win_impl {
                 if let Ok(hwnd) = FindWindowExW(
                     HWND_MESSAGE,
                     None,
-                    w!("IronVaultSessionMonitorClass"),
-                    w!("IronVaultSessionMonitor"),
+                    w!("KeyAnvilSessionMonitorClass"),
+                    w!("KeyAnvilSessionMonitor"),
                 ) {
                     if !hwnd.0.is_null() {
-                        let _ = PostMessageW(hwnd, WM_IRONVAULT_WAKE, WPARAM(0), LPARAM(0));
+                        let _ = PostMessageW(hwnd, WM_KEYANVIL_WAKE, WPARAM(0), LPARAM(0));
                         return;
                     }
                 }
@@ -371,7 +371,7 @@ mod win_impl {
                     }
                 }
             }
-            WM_IRONVAULT_WAKE => {
+            WM_KEYANVIL_WAKE => {
                 if let Some(cb) = WAKE_INSTANCE_CALLBACK.get() {
                     cb();
                 }
@@ -382,7 +382,7 @@ mod win_impl {
     }
 
     /// Spawns a dedicated background thread with a hidden `HWND_MESSAGE` window registered via
-    /// `WTSRegisterSessionNotification` to auto-lock IronVault on Win+L, user switch, or sleep/hibernate,
+    /// `WTSRegisterSessionNotification` to auto-lock KeyAnvil on Win+L, user switch, or sleep/hibernate,
     /// and to receive single-instance wake-up signals from secondary launches.
     pub fn spawn_session_lock_listener(
         on_lock: Arc<dyn Fn(&'static str) + Send + Sync>,
@@ -395,7 +395,7 @@ mod win_impl {
                 Ok(h) => HINSTANCE(h.0),
                 Err(_) => return,
             };
-            let class_name = w!("IronVaultSessionMonitorClass");
+            let class_name = w!("KeyAnvilSessionMonitorClass");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(session_wnd_proc),
                 hInstance: hmodule,
@@ -407,7 +407,7 @@ mod win_impl {
             let hwnd = match CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class_name,
-                w!("IronVaultSessionMonitor"),
+                w!("KeyAnvilSessionMonitor"),
                 WINDOW_STYLE(0),
                 0,
                 0,
@@ -497,7 +497,7 @@ pub fn copy_secret_to_clipboard(
     Ok(())
 }
 
-/// Immediately clears the clipboard if it still holds the last secret IronVault copied.
+/// Immediately clears the clipboard if it still holds the last secret KeyAnvil copied.
 pub fn clear_clipboard_if_owned() {
     let retry_needed = {
         let _io = io_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -578,15 +578,15 @@ pub fn get_system_idle_secs() -> u64 {
     }
 }
 
-/// Process-wide single-instance guard. Keeping this alive prevents a second IronVault window
+/// Process-wide single-instance guard. Keeping this alive prevents a second KeyAnvil window
 /// or duplicate system tray icon from opening.
 pub struct SingleInstanceGuard {
     #[cfg(windows)]
     _inner: win_impl::WinSingleInstanceGuard,
 }
 
-/// Attempts to acquire the global IronVault single-instance lock.
-/// If IronVault is already running, wakes up the existing window and returns `None`.
+/// Attempts to acquire the global KeyAnvil single-instance lock.
+/// If KeyAnvil is already running, wakes up the existing window and returns `None`.
 pub fn acquire_single_instance_or_wake() -> Option<SingleInstanceGuard> {
     #[cfg(windows)]
     {
@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn test_single_instance_mutex_blocks_second_acquire_until_dropped() {
-        let name = format!("Local\\IronVault_Test_SingleInstance_{}", uuid::Uuid::new_v4());
+        let name = format!("Local\\KeyAnvil_Test_SingleInstance_{}", uuid::Uuid::new_v4());
         let first = try_acquire_named_mutex(&name);
         assert!(first.is_some(), "first instance must acquire mutex");
 

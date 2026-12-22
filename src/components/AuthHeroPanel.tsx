@@ -1,5 +1,5 @@
 import { EyeOff, KeyRound, ShieldCheck, Smartphone, WifiOff } from "lucide-react";
-import heroImg from "../assets/ironvault-hero.jpg";
+import heroImg from "../assets/keyanvil-hero.jpg";
 
 interface AuthHeroPanelProps {
   mode: "setup" | "unlock" | "totp";

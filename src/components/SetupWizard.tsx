@@ -101,7 +101,7 @@ export function SetupWizard({ status, onVaultReady, onToast }: SetupWizardProps)
     try {
       const dest = await api.pickSaveFile(
         "Save New Cryptographic Keyfile (recommended: USB Drive)",
-        "ironvault.keyfile",
+        "keyanvil.keyfile",
         "Keyfile",
         ["keyfile", "key"],
       );

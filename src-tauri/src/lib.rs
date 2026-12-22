@@ -85,7 +85,7 @@ fn empty_media_response(status: StatusCode, cors_origin: &'static str) -> Respon
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // If Chrome, Edge, Brave, or Firefox launched ironvault.exe as a Native Messaging host,
+    // If Chrome, Edge, Brave, or Firefox launched keyanvil.exe as a Native Messaging host,
     // run the lightweight headless stdio <-> Named Pipe proxy immediately (no GUI, no tray, no mutex).
     let cli_args: Vec<String> = std::env::args().collect();
     if is_native_messaging_invocation(&cli_args) {
@@ -94,7 +94,7 @@ pub fn run() {
     }
 
     // Enforce single instance BEFORE starting Tauri or creating any window/tray icon.
-    // If IronVault is already running (even hidden in the tray), wake it up and exit immediately.
+    // If KeyAnvil is already running (even hidden in the tray), wake it up and exit immediately.
     let _single_instance_guard = match acquire_single_instance_or_wake() {
         Some(guard) => guard,
         None => return,
@@ -471,7 +471,7 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&open_i, &lock_i, &quit_i])?;
 
             let tray_vault = Arc::clone(&vault_for_setup);
-            let mut tray_builder = TrayIconBuilder::with_id("ironvault-tray")
+            let mut tray_builder = TrayIconBuilder::with_id("keyanvil-tray")
                 .tooltip("KeyAnvil — Offline Password Manager")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -551,7 +551,7 @@ pub fn run() {
                     thread::sleep(Duration::from_millis(500));
                     tick = tick.wrapping_add(1);
 
-                    // Track last non-IronVault foreground window (excluding our own PID) for direct Auto-Type
+                    // Track last non-KeyAnvil foreground window (excluding our own PID) for direct Auto-Type
                     #[cfg(windows)]
                     {
                         if let Some(fg) = capture_external_foreground_window(std::process::id()) {
@@ -563,7 +563,7 @@ pub fn run() {
                         }
                     }
 
-                    // Check IronVault app-level inactivity & OS idle timeout every ~1 second
+                    // Check KeyAnvil app-level inactivity & OS idle timeout every ~1 second
                     if tick.is_multiple_of(2) {
                         let should_lock = {
                             let mgr = idle_vault.lock().unwrap_or_else(|e| e.into_inner());
@@ -705,5 +705,5 @@ pub fn run() {
             commands::unlock_with_pin,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running IronVault");
+        .expect("error while running KeyAnvil");
 }

@@ -1,6 +1,6 @@
 # KeyAnvil Password Manager
 
-> A free, open-source (MIT), 100% offline desktop password manager for Windows 10/11 (64-bit) built with Rust, Tauri v2, React 19, and TypeScript by Muhammad Aneeq Khan (@aneeq814). Formerly known as IronVault.
+> A free, open-source (MIT), 100% offline desktop password manager for Windows 10/11 (64-bit) built with Rust, Tauri v2, React 19, and TypeScript by Muhammad Aneeq Khan (@aneeq814).
 
 KeyAnvil is designed for privacy-first Windows users who want a modern, zero-paywall local alternative to KeePassXC or cloud-synced managers like Bitwarden and 1Password. It compiles with zero HTTP client crates, has no cloud accounts or telemetry, and continues working identically with internet access disabled.
 

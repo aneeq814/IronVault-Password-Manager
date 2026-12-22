@@ -128,7 +128,7 @@ pub fn wake_main_window(app: &AppHandle) {
     }
 }
 
-/// Explicitly summons IronVault and requests Quick Search focus (Global Search hotkey).
+/// Explicitly summons KeyAnvil and requests Quick Search focus (Global Search hotkey).
 pub fn summon_main_window_for_search(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -214,7 +214,7 @@ pub fn register_global_hotkeys(
         let pending_clone = Arc::clone(&pending_autotype_window);
         gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                // Capture active external target window BEFORE surfacing IronVault (ignoring IronVault's own PID)!
+                // Capture active external target window BEFORE surfacing KeyAnvil (ignoring KeyAnvil's own PID)!
                 let captured = capture_external_foreground_window(std::process::id());
                 {
                     let mut p = pending_clone.lock().unwrap_or_else(|e| e.into_inner());
@@ -792,7 +792,7 @@ pub fn preview_generic_csv_import(
 #[tauri::command]
 pub async fn import_from_file(
     state: State<'_, AppState>,
-    format: String, // "bitwarden_json" | "bitwarden_csv" | "keepass_csv" | "ironvault_protected_json"
+    format: String, // "bitwarden_json" | "bitwarden_csv" | "keepass_csv" | "keyanvil_protected_json"
     file_path: String,
     shred_source_csv: Option<bool>,
     import_password: Option<String>,
@@ -802,7 +802,7 @@ pub async fn import_from_file(
     let import_pw = import_password.map(Zeroizing::new);
     tauri::async_runtime::spawn_blocking(move || {
         let path = PathBuf::from(&file_path);
-        if format == "ironvault_protected_json" {
+        if format == "keyanvil_protected_json" || format == "ironvault_protected_json" {
             {
                 let mgr = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
                 if !mgr.is_unlocked() {
@@ -1574,8 +1574,8 @@ pub async fn execute_auto_type(
     state.autotype_in_flight.store(true, Ordering::SeqCst);
     let _in_flight_guard = FlagResetGuard(Arc::clone(&state.autotype_in_flight));
 
-    // Do NOT minimize IronVault before SetForegroundWindow(target) — keeping foreground ownership
-    // allows SetForegroundWindow(target) to reliably surface the target window over IronVault!
+    // Do NOT minimize KeyAnvil before SetForegroundWindow(target) — keeping foreground ownership
+    // allows SetForegroundWindow(target) to reliably surface the target window over KeyAnvil!
     let _ = app;
     tauri::async_runtime::spawn_blocking(move || {
         focus_and_inject_autotype(hwnd, &actions, delay_ms, obfuscate).map_err(|e| e.to_string())
@@ -1856,7 +1856,7 @@ pub async fn scan_totp_qr_screen(
         return Err("A QR screen scan is already in progress".to_string());
     }
 
-    // Temporarily hide IronVault (without minimizing, so lock-on-minimize is never tripped)
+    // Temporarily hide KeyAnvil (without minimizing, so lock-on-minimize is never tripped)
     // so a QR code directly behind our window is cleanly visible to screen capture.
     // RAII guard guarantees the window is ALWAYS restored even on JoinError or panic.
     let was_visible = app

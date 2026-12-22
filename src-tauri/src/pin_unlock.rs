@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn test_pin_blob_roundtrip_wrong_pin_counter_and_auto_wipe_after_5_attempts() {
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_pin_test_{}",
+            "keyanvil_pin_test_{}",
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&dir).unwrap();
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn test_pin_blob_tampering_aad_is_rejected() {
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_pin_tamper_{}",
+            "keyanvil_pin_tamper_{}",
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&dir).unwrap();

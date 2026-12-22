@@ -550,6 +550,13 @@ pub struct AppPointerConfig {
 
 pub fn default_app_data_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join("KeyAnvil");
+    }
+    PathBuf::from(".").join("KeyAnvil")
+}
+
+fn legacy_app_data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
         return PathBuf::from(appdata).join("IronVault");
     }
     PathBuf::from(".").join("IronVault")
@@ -571,6 +578,19 @@ pub fn load_configured_vault_path() -> PathBuf {
                 return PathBuf::from(cfg.vault_path);
             }
         }
+    }
+    // Seamless migration fallback: check legacy config/vault if KeyAnvil config doesn't exist yet
+    let legacy_dir = legacy_app_data_dir();
+    if let Ok(raw) = fs::read_to_string(legacy_dir.join("config.json")) {
+        if let Ok(cfg) = serde_json::from_str::<AppPointerConfig>(&raw) {
+            if !cfg.vault_path.trim().is_empty() && Path::new(&cfg.vault_path).exists() {
+                return PathBuf::from(cfg.vault_path);
+            }
+        }
+    }
+    let legacy_vault = legacy_dir.join("personal.vault");
+    if !default_vault_path().exists() && legacy_vault.exists() {
+        return legacy_vault;
     }
     default_vault_path()
 }
@@ -771,7 +791,7 @@ mod tests {
 
     fn temp_vault_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_test_{}_{}",
+            "keyanvil_test_{}_{}",
             name,
             uuid::Uuid::new_v4()
         ));

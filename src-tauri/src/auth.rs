@@ -31,7 +31,7 @@ use crate::pin_unlock::{
     DEFAULT_PIN_MAX_ATTEMPTS,
 };
 use crate::totp::{
-    build_ironvault_otpauth_uri, compute_item_totp, current_unix_secs, encode_base32_secret,
+    build_keyanvil_otpauth_uri, compute_item_totp, current_unix_secs, encode_base32_secret,
     generate_recovery_codes, generate_totp_secret, render_qr_svg, verify_totp_at, TotpError,
 };
 use crate::vault::{
@@ -189,7 +189,7 @@ pub struct UnlockedSession {
     /// Exact path of a source `.csv` whose post-import shred failed (e.g., locked by Excel),
     /// strictly bounding `retry_shred_csv` to that exact file and automatically cleared on lock.
     pub pending_shred_csv_path: Option<PathBuf>,
-    /// Timestamp of last user activity inside IronVault (for accurate app-level idle auto-lock).
+    /// Timestamp of last user activity inside KeyAnvil (for accurate app-level idle auto-lock).
     pub last_activity: Instant,
 }
 
@@ -361,8 +361,8 @@ impl VaultManager {
         self.session_verify_limiter.reset();
     }
 
-    /// Records explicit user activity inside IronVault so app-level inactivity auto-lock
-    /// only triggers when the user has actually stopped interacting with IronVault.
+    /// Records explicit user activity inside KeyAnvil so app-level inactivity auto-lock
+    /// only triggers when the user has actually stopped interacting with KeyAnvil.
     pub fn touch_activity(&mut self) {
         self.touch_activity_at(Instant::now());
     }
@@ -376,7 +376,7 @@ impl VaultManager {
     }
 
     /// Returns `true` if the active session has exceeded its configured `idle_timeout_secs`
-    /// based on EITHER IronVault app-level inactivity OR system-wide OS idle time.
+    /// based on EITHER KeyAnvil app-level inactivity OR system-wide OS idle time.
     pub fn should_auto_lock_for_inactivity(&self, now: Instant, system_idle_secs: u64) -> bool {
         match &self.state {
             VaultState::Unlocked(s) => {
@@ -939,7 +939,7 @@ impl VaultManager {
         }
         let secret = generate_totp_secret();
         let secret_b32 = encode_base32_secret(&secret);
-        let uri = build_ironvault_otpauth_uri(&secret);
+        let uri = build_keyanvil_otpauth_uri(&secret);
         let qr_svg = render_qr_svg(&uri)?;
 
         let session = self.require_unlocked_mut()?;
@@ -3759,7 +3759,7 @@ mod tests {
 
     fn temp_vault_path(label: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_auth_test_{}_{}",
+            "keyanvil_auth_test_{}_{}",
             label,
             uuid::Uuid::new_v4()
         ));
@@ -4047,7 +4047,7 @@ mod tests {
                 username: "aneeq".to_string(),
                 email: "aneeq@example.local".to_string(),
                 phone: "+92-300-0000000".to_string(),
-                company: "IronVault".to_string(),
+                company: "KeyAnvil".to_string(),
                 address1: "123 Street".to_string(),
                 address2: String::new(),
                 city: "Islamabad".to_string(),

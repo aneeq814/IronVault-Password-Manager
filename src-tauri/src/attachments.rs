@@ -306,7 +306,7 @@ pub fn export_attachment_to_file(
     if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let tmp = unique_temp_path(dest_path, "ironvault.tmp");
+    let tmp = unique_temp_path(dest_path, "keyanvil.tmp");
     let res = (|| -> Result<(), AttachmentError> {
         {
             let mut f = OpenOptions::new()
@@ -347,7 +347,7 @@ mod tests {
 
     fn temp_dir(label: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
-            "ironvault_att_test_{}_{}",
+            "keyanvil_att_test_{}_{}",
             label,
             uuid::Uuid::new_v4()
         ));

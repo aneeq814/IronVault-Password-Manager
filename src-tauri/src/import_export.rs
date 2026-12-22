@@ -1260,7 +1260,7 @@ pub fn export_password_protected_json(
 
     let exported_at = Utc::now().to_rfc3339();
     let export_data = ExportPlainPayloadRef {
-        format: "ironvault-payload-v1",
+        format: "keyanvil-payload-v1",
         exported_at: &exported_at,
         folders: &payload.folders,
         items: &payload.items,
@@ -1271,7 +1271,7 @@ pub fn export_password_protected_json(
             .map_err(|_| ImportExportError::EncryptionFailed)?,
     );
 
-    let format = "IRONVAULT-ENCRYPTED-EXPORT";
+    let format = "KEYANVIL-ENCRYPTED-EXPORT";
     let version = 2u32;
     let aad_struct = ExportEnvelopeAad {
         format,
@@ -1315,16 +1315,18 @@ pub fn export_password_protected_json(
     Ok(())
 }
 
-/// Decrypts and imports an `IRONVAULT-ENCRYPTED-EXPORT` JSON file (v1 or v2) produced by
+/// Decrypts and imports a `KEYANVIL-ENCRYPTED-EXPORT` (or legacy `IRONVAULT-ENCRYPTED-EXPORT`) JSON file (v1 or v2) produced by
 /// `export_password_protected_json`.
 pub fn parse_password_protected_json(
     raw: &str,
     export_password: Zeroizing<String>,
 ) -> Result<ImportResult, ImportExportError> {
     let envelope: PasswordProtectedExportEnvelope = serde_json::from_str(raw).map_err(|e| {
-        ImportExportError::ParseFailed(format!("Invalid IronVault encrypted export: {}", e))
+        ImportExportError::ParseFailed(format!("Invalid KeyAnvil encrypted export: {}", e))
     })?;
-    if envelope.format != "IRONVAULT-ENCRYPTED-EXPORT" {
+    if envelope.format != "KEYANVIL-ENCRYPTED-EXPORT"
+        && envelope.format != "IRONVAULT-ENCRYPTED-EXPORT"
+    {
         return Err(ImportExportError::ParseFailed(
             "Unrecognized encrypted export format".to_string(),
         ));
@@ -1521,7 +1523,7 @@ mod tests {
     #[test]
     fn test_secure_delete_file_rejects_directory_and_non_csv() {
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_shred_guard_{}",
+            "keyanvil_shred_guard_{}",
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&dir).unwrap();

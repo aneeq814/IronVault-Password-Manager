@@ -1,6 +1,6 @@
 # KeyAnvil Distribution & Packaging Manifests
 
-This folder holds ready-to-use package manager manifests so Windows users can install and update **KeyAnvil** *(formerly IronVault)* through native tools.
+This folder holds ready-to-use package manager manifests so Windows users can install and update **KeyAnvil** through native tools.
 
 ## Scoop (Works Today)
 

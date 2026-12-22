@@ -157,7 +157,7 @@ export const api = {
       | "bitwarden_json"
       | "bitwarden_csv"
       | "keepass_csv"
-      | "ironvault_protected_json",
+      | "keyanvil_protected_json",
     filePath: string,
     shredSourceCsv = false,
     importPassword: string | null = null,

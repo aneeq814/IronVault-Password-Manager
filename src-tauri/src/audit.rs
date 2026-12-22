@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn test_offline_hibp_sha1_binary_search_check() {
-        let dir = std::env::temp_dir().join(format!("ironvault_hibp_{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("keyanvil_hibp_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let hibp_file = dir.join("pwned-passwords-sha1.txt");
 
@@ -893,7 +893,7 @@ mod tests {
     fn test_hibp_binary_search_exact_line_start_bom_and_reprompt_oracle() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!(
-            "ironvault_hibp_reg_{}",
+            "keyanvil_hibp_reg_{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();

@@ -1,13 +1,13 @@
 /**
- * IronVault Browser Extension Content Script
+ * KeyAnvil Browser Extension Content Script
  * - SPA-compatible & Shadow-DOM-capable form filler (Logins, 2FA/OTP, Cards, Identities)
  * - Detects newly submitted credentials (form submit, Enter, SPA button click, multi-step flows)
  *   and offers a CSS-isolated Shadow DOM Save/Update prompt
  * - Zero external network calls; never exposes vault secrets to webpage JavaScript
  */
 (function () {
-  if (window.__IRONVAULT_CONTENT_LOADED__) return;
-  window.__IRONVAULT_CONTENT_LOADED__ = true;
+  if (window.__KEYANVIL_CONTENT_LOADED__) return;
+  window.__KEYANVIL_CONTENT_LOADED__ = true;
 
   const IS_FIREFOX_BROWSER_API =
     typeof browser !== "undefined" && typeof browser.runtime !== "undefined";
@@ -600,7 +600,7 @@
     if (window !== window.top) return;
     removeSaveBanner();
     const host = document.createElement("div");
-    host.id = "ironvault-save-prompt-host";
+    host.id = "keyanvil-save-prompt-host";
     host.style.cssText =
       "position:fixed;top:16px;right:16px;z-index:2147483647;font-family:system-ui,-apple-system,Segoe UI,sans-serif;";
     const shadow = host.attachShadow({ mode: "closed" });
@@ -922,7 +922,7 @@
   }
 
   // Expose testable helpers ONLY in non-extension automated DOM verification harness if needed
-  window.__IRONVAULT_TEST_HOOKS__ = {
+  window.__KEYANVIL_TEST_HOOKS__ = {
     fillLoginForm,
     fillTotpCode,
     fillCardForm,

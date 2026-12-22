@@ -136,7 +136,7 @@ export function SettingsView({
   const [restoreTotpCode, setRestoreTotpCode] = useState("");
   const [restoreBusy, setRestoreBusy] = useState(false);
 
-  // Import Password-Protected IronVault JSON state
+  // Import Password-Protected KeyAnvil JSON state
   const [protectedJsonModalPath, setProtectedJsonModalPath] = useState<string | null>(null);
   const [protectedJsonPw, setProtectedJsonPw] = useState("");
   const [protectedJsonBusy, setProtectedJsonBusy] = useState(false);
@@ -930,24 +930,24 @@ export function SettingsView({
   // --- Import / Export ---
 
   const handleImport = async (
-    format: "bitwarden_json" | "bitwarden_csv" | "keepass_csv" | "ironvault_protected_json",
+    format: "bitwarden_json" | "bitwarden_csv" | "keepass_csv" | "keyanvil_protected_json",
   ) => {
     if (importBusy) return;
     const ext =
-      format === "bitwarden_json" || format === "ironvault_protected_json" ? ["json"] : ["csv"];
+      format === "bitwarden_json" || format === "keyanvil_protected_json" ? ["json"] : ["csv"];
     const label =
       format === "bitwarden_json"
         ? "Bitwarden JSON"
         : format === "bitwarden_csv"
           ? "Bitwarden CSV"
-          : format === "ironvault_protected_json"
+          : format === "keyanvil_protected_json"
             ? "KeyAnvil Protected JSON"
             : "KeePass / KeePassXC CSV";
     setImportBusy(true);
     try {
       const path = await api.pickOpenFile(`Import ${label}`, label, ext);
       if (!path) return;
-      if (format === "ironvault_protected_json") {
+      if (format === "keyanvil_protected_json") {
         setProtectedJsonPw("");
         setProtectedJsonModalPath(path);
         return;
@@ -984,7 +984,7 @@ export function SettingsView({
     setProtectedJsonPw("");
     setProtectedJsonBusy(true);
     try {
-      const res = await api.importFromFile("ironvault_protected_json", path, false, pw);
+      const res = await api.importFromFile("keyanvil_protected_json", path, false, pw);
       setProtectedJsonModalPath(null);
       await onRefreshAll();
       onToast(`Decrypted and imported ${res.imported_count} item(s) from KeyAnvil Protected JSON`);
@@ -1046,7 +1046,7 @@ export function SettingsView({
             )
           : await api.pickSaveFile(
               "Save Password-Protected Encrypted JSON Export",
-              `ironvault-export-${new Date().toISOString().slice(0, 10)}.ironvault.json`,
+              `keyanvil-export-${new Date().toISOString().slice(0, 10)}.keyanvil.json`,
               "Encrypted JSON",
               ["json"],
             );
@@ -1249,7 +1249,7 @@ export function SettingsView({
                   </div>
                   <p className="text-zinc-400 leading-relaxed">
                     Or manually enter the Base32 secret key below (Account:{" "}
-                    <span className="font-mono text-zinc-200">IronVault:Personal</span>, SHA1, 6 digits, 30s):
+                    <span className="font-mono text-zinc-200">KeyAnvil:Personal</span>, SHA1, 6 digits, 30s):
                   </p>
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2">
                     <span className="font-mono text-xs tracking-wider text-cyan-300 selectable break-all">
@@ -1632,7 +1632,7 @@ export function SettingsView({
               <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5">
                 <span className="text-zinc-500 block">Firefox Add-on ID</span>
                 <code className="font-mono text-zinc-200 selectable">
-                  {browserHostStatus?.firefox_addon_id ?? "ironvault-browser@ironvault.local"}
+                  {browserHostStatus?.firefox_addon_id ?? "keyanvil-browser@keyanvil.local"}
                 </code>
               </div>
             </div>
@@ -2044,7 +2044,7 @@ export function SettingsView({
                       try {
                         const dest = await api.pickSaveFile(
                           "Generate New Keyfile",
-                          "ironvault.keyfile",
+                          "keyanvil.keyfile",
                           "Keyfile",
                           ["keyfile", "key"],
                         );
@@ -2232,10 +2232,10 @@ export function SettingsView({
                 <button
                   type="button"
                   disabled={importBusy}
-                  onClick={() => void handleImport("ironvault_protected_json")}
+                  onClick={() => void handleImport("keyanvil_protected_json")}
                   className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-left text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
                 >
-                  Import KeyAnvil / IronVault Protected JSON…
+                  Import KeyAnvil Protected JSON…
                 </button>
               </div>
             </div>
@@ -2427,7 +2427,7 @@ export function SettingsView({
         </div>
       )}
 
-      {/* Import IronVault Protected JSON Password Modal */}
+      {/* Import KeyAnvil Protected JSON Password Modal */}
       {protectedJsonModalPath && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
           <form

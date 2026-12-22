@@ -14,7 +14,7 @@ LicenseUrl: https://github.com/aneeq814/IronVault-Password-Manager/blob/main/LIC
 Copyright: Copyright (c) Muhammad Aneeq Khan
 ShortDescription: Hardened, 100% offline open-source desktop password manager for Windows built with Rust and Tauri v2.
 Description: >-
-  KeyAnvil (formerly IronVault) is a hardened, 100% offline desktop password manager for Windows
+  KeyAnvil is a hardened, 100% offline desktop password manager for Windows
   built with Rust, Tauri v2, and React. It features Argon2id + AES-256-GCM encryption, memory
   zeroization, Windows Hello unlock, Anti-Screen-Capture shielding, a live TOTP authenticator with
   offline QR scanning, an encrypted photos and videos vault, Global Auto-Type, and an offline

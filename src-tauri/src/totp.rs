@@ -82,11 +82,11 @@ pub fn decode_base32_secret(input: &str) -> Result<Zeroizing<Vec<u8>>, TotpError
     Ok(Zeroizing::new(decoded))
 }
 
-/// Builds the exact Google Authenticator compatible otpauth URI for IronVault.
-pub fn build_ironvault_otpauth_uri(secret_bytes: &[u8]) -> Zeroizing<String> {
+/// Builds the exact Google Authenticator compatible otpauth URI for KeyAnvil.
+pub fn build_keyanvil_otpauth_uri(secret_bytes: &[u8]) -> Zeroizing<String> {
     let b32 = encode_base32_secret(secret_bytes);
     Zeroizing::new(format!(
-        "otpauth://totp/IronVault:Personal?secret={}&issuer=IronVault&algorithm=SHA1&digits=6&period=30",
+        "otpauth://totp/KeyAnvil:Personal?secret={}&issuer=KeyAnvil&algorithm=SHA1&digits=6&period=30",
         *b32
     ))
 }
@@ -115,7 +115,7 @@ pub fn generate_totp_code_at(secret: &[u8], unix_time: u64) -> Result<String, To
         1,
         TOTP_PERIOD,
         secret.to_vec(),
-        Some("IronVault".to_string()),
+        Some("KeyAnvil".to_string()),
         "Personal".to_string(),
     );
     Ok(totp.generate(unix_time))
@@ -144,7 +144,7 @@ pub fn verify_totp_at(secret: &[u8], submitted_code: &str, unix_time: u64) -> Op
         1,
         TOTP_PERIOD,
         secret.to_vec(),
-        Some("IronVault".to_string()),
+        Some("KeyAnvil".to_string()),
         "Personal".to_string(),
     );
 
@@ -321,9 +321,9 @@ mod tests {
     fn test_totp_uri_and_offline_qr_svg() {
         let secret = generate_totp_secret();
         assert_eq!(secret.len(), 20);
-        let uri = build_ironvault_otpauth_uri(&secret);
-        assert!(uri.starts_with("otpauth://totp/IronVault:Personal?secret="));
-        assert!(uri.ends_with("&issuer=IronVault&algorithm=SHA1&digits=6&period=30"));
+        let uri = build_keyanvil_otpauth_uri(&secret);
+        assert!(uri.starts_with("otpauth://totp/KeyAnvil:Personal?secret="));
+        assert!(uri.ends_with("&issuer=KeyAnvil&algorithm=SHA1&digits=6&period=30"));
 
         let svg = render_qr_svg(&uri).expect("QR SVG should render offline");
         assert!(svg.contains("<svg"));
