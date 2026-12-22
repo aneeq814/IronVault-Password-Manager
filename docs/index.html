@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
   <!-- Primary SEO Meta Tags -->
-  <title>KeyAnvil — Free 100% Offline Password Manager for Windows (Rust &amp; Tauri)</title>
-  <meta name="title" content="KeyAnvil — Free 100% Offline Password Manager for Windows (Rust &amp; Tauri)" />
-  <meta name="description" content="KeyAnvil by Muhammad Aneeq Khan (aneeq814) is a free, open-source, 100% offline Windows password manager built with Rust &amp; Tauri v2. Features Argon2id + AES-256-GCM, offline 2FA QR scanner, encrypted photos/videos vault, and local browser autofill." />
-  <meta name="keywords" content="KeyAnvil, KeyAnvil Password Manager, KeyAnvil by aneeq814, free offline password manager Windows, modern KeePass alternative, offline Bitwarden alternative, Rust password manager, Tauri password manager, AES-256-GCM, Argon2id, local password vault, open source password manager" />
+  <title>KeyAnvil — Free 100% Offline Password Manager &amp; Encrypted Vault for Windows</title>
+  <meta name="title" content="KeyAnvil — Free 100% Offline Password Manager &amp; Encrypted Vault for Windows" />
+  <meta name="description" content="KeyAnvil by Muhammad Aneeq Khan (aneeq814) is a free, open-source, 100% offline Windows password manager &amp; encrypted vault built with Rust &amp; Tauri v2. Features Argon2id + AES-256-GCM, live TOTP 2FA with offline QR scanning, encrypted photos &amp; videos vault, and zero-port Named Pipe browser autofill." />
+  <meta name="keywords" content="KeyAnvil, KeyAnvil Password Manager, KeyAnvil by aneeq814, free offline password manager Windows, modern KeePass alternative, offline Bitwarden alternative, Rust password manager, Tauri password manager, AES-256-GCM, Argon2id, encrypted media vault, offline 2FA authenticator, local password vault, open source password manager" />
   <meta name="author" content="Muhammad Aneeq Khan (aneeq814)" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
-  <meta name="theme-color" content="#09090b" />
+  <meta name="theme-color" content="#050608" />
   <link rel="canonical" href="https://aneeq814.github.io/IronVault-Password-Manager/" />
 
   <!-- Google Search Console verification -->
@@ -24,21 +24,21 @@
 
   <!-- Open Graph / Social Sharing -->
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="KeyAnvil Password Manager by aneeq814" />
+  <meta property="og:site_name" content="KeyAnvil Password Manager" />
   <meta property="og:url" content="https://aneeq814.github.io/IronVault-Password-Manager/" />
-  <meta property="og:title" content="KeyAnvil — Free 100% Offline Password Manager for Windows" />
-  <meta property="og:description" content="Hardened, 100% offline desktop password manager for Windows with Argon2id + AES-256-GCM encryption, offline TOTP authenticator, encrypted media vault, and local browser autofill." />
+  <meta property="og:title" content="KeyAnvil — Free 100% Offline Password Manager &amp; Encrypted Vault for Windows" />
+  <meta property="og:description" content="Replace scattered tools with one hardened local vault. Argon2id + AES-256-GCM, offline 2FA QR scanner, encrypted photos &amp; videos, Global Auto-Type, and Named Pipe browser autofill. Free forever &amp; MIT open source." />
   <meta property="og:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/vault-dashboard.png" />
   <meta property="og:image:alt" content="KeyAnvil Password Manager desktop dashboard showing offline mode, 2FA TOTP codes, and encrypted credentials" />
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:url" content="https://aneeq814.github.io/IronVault-Password-Manager/" />
-  <meta name="twitter:title" content="KeyAnvil — 100% Offline Windows Password Manager" />
-  <meta name="twitter:description" content="Free, open-source, 100% offline password manager for Windows built with Rust & Tauri v2. Zero cloud, Argon2id + AES-256-GCM." />
+  <meta name="twitter:title" content="KeyAnvil — Free 100% Offline Windows Password Manager (Rust &amp; Tauri)" />
+  <meta name="twitter:description" content="Zero cloud. Zero HTTP crates. Argon2id + AES-256-GCM passwords, offline 2FA QR scanner, encrypted media vault, and Named Pipe browser autofill." />
   <meta name="twitter:image" content="https://aneeq814.github.io/IronVault-Password-Manager/screenshots/vault-dashboard.png" />
 
-  <!-- JSON-LD Structured Data for Google Rich Results -->
+  <!-- JSON-LD Structured Data: SoftwareApplication -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -49,10 +49,16 @@
     "applicationSubCategory": "Password Manager",
     "operatingSystem": "Windows 10, Windows 11 (64-bit)",
     "softwareVersion": "1.2.1",
-    "description": "A hardened, 100% offline, open-source desktop password manager for Windows built with Tauri v2, Rust, and React. Features Argon2id + AES-256-GCM encryption, Windows Hello, live TOTP authenticator with offline QR scanning, encrypted media vault, local offline browser extension, and global Auto-Type.",
+    "description": "A hardened, 100% offline, open-source desktop password manager and encrypted vault for Windows built with Tauri v2, Rust, and React. Features Argon2id + AES-256-GCM encryption, Windows Hello, live TOTP authenticator with offline QR scanning, encrypted photos and videos vault, local offline browser extension, and global Auto-Type.",
     "url": "https://aneeq814.github.io/IronVault-Password-Manager/",
     "downloadUrl": "https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/KeyAnvil_1.2.1_x64-setup.exe",
-    "screenshot": "https://aneeq814.github.io/IronVault-Password-Manager/screenshots/vault-dashboard.png",
+    "screenshot": [
+      "https://aneeq814.github.io/IronVault-Password-Manager/screenshots/vault-dashboard.png",
+      "https://aneeq814.github.io/IronVault-Password-Manager/screenshots/authenticator.png",
+      "https://aneeq814.github.io/IronVault-Password-Manager/screenshots/media-vault.png",
+      "https://aneeq814.github.io/IronVault-Password-Manager/screenshots/health-audit.png",
+      "https://aneeq814.github.io/IronVault-Password-Manager/screenshots/unlock-screen.png"
+    ],
     "license": "https://github.com/aneeq814/IronVault-Password-Manager/blob/main/LICENSE",
     "isAccessibleForFree": true,
     "offers": {
@@ -76,7 +82,7 @@
   }
   </script>
 
-  <!-- FAQPage Structured Data for Rich Search Snippets -->
+  <!-- JSON-LD Structured Data: FAQPage -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -100,6 +106,14 @@
       },
       {
         "@type": "Question",
+        "name": "Is KeyAnvil free or does it have item limits?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "KeyAnvil is 100% free forever under the MIT License with zero paywalls: unlimited passwords, unlimited 2FA authenticator codes, unlimited encrypted photos and videos, unlimited document attachments, and free offline browser autofill."
+        }
+      },
+      {
+        "@type": "Question",
         "name": "Can I import passwords from Chrome, Edge, Bitwarden, or KeePass?",
         "acceptedAnswer": {
           "@type": "Answer",
@@ -111,7 +125,7 @@
         "name": "How does KeyAnvil compare to KeePassXC and Bitwarden?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "KeyAnvil is a Windows-native, strictly offline alternative with a modern dark UI, built-in offline TOTP QR scanning, an encrypted photo/video vault, and Win32 screen-capture shielding, while KeePassXC and Bitwarden are better suited if you require cross-platform or mobile cloud sync."
+          "text": "KeyAnvil is a Windows-native, strictly offline alternative with a modern obsidian dark UI, built-in offline TOTP QR scanning, an encrypted photo/video vault, and Win32 screen-capture shielding, while KeePassXC and Bitwarden are better suited if you require cross-platform or mobile cloud sync."
         }
       }
     ]
@@ -120,24 +134,28 @@
 
   <style>
     :root {
-      --bg: #09090b;
-      --bg-elevated: #0f1014;
-      --bg-card: #13141a;
-      --bg-card-hover: #181a22;
-      --border: #232530;
-      --border-strong: #2e3240;
-      --text: #f4f4f5;
-      --text-muted: #a1a1aa;
-      --text-dim: #71717a;
+      --bg: #050608;
+      --bg-surface: #0b0d12;
+      --bg-card: #0f1219;
+      --bg-card-hover: #151924;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --border-cyan: rgba(34, 211, 238, 0.34);
+      --text: #f4f4f6;
+      --text-muted: #9ca3af;
+      --text-dim: #6b7280;
       --cyan: #22d3ee;
       --cyan-strong: #06b6d4;
-      --cyan-glow: rgba(34, 211, 238, 0.14);
+      --cyan-soft: rgba(34, 211, 238, 0.11);
       --emerald: #34d399;
-      --emerald-bg: rgba(16, 185, 129, 0.12);
+      --emerald-soft: rgba(16, 185, 129, 0.12);
       --indigo: #818cf8;
-      --indigo-bg: rgba(99, 102, 241, 0.14);
+      --indigo-soft: rgba(99, 102, 241, 0.13);
       --amber: #fbbf24;
-      --amber-bg: rgba(245, 158, 11, 0.12);
+      --amber-soft: rgba(245, 158, 11, 0.11);
+      --rose: #fb7185;
+      --rose-soft: rgba(244, 63, 94, 0.12);
+      --radius-lg: 20px;
       --radius: 14px;
       --radius-sm: 10px;
       --mono: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
@@ -156,25 +174,11 @@
     body {
       margin: 0;
       font-family: var(--sans);
-      background-color: var(--bg);
+      background: var(--bg);
       color: var(--text);
       line-height: 1.6;
       -webkit-font-smoothing: antialiased;
       overflow-x: hidden;
-    }
-
-    /* Subtle grid background */
-    .bg-mesh {
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: -1;
-      background-image:
-        radial-gradient(ellipse 75% 45% at 50% -10%, rgba(6, 182, 212, 0.16), transparent 65%),
-        radial-gradient(ellipse 40% 30% at 85% 20%, rgba(16, 185, 129, 0.08), transparent 60%),
-        linear-gradient(rgba(255, 255, 255, 0.022) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
-      background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
     }
 
     a {
@@ -182,64 +186,86 @@
       text-decoration: none;
     }
 
+    img {
+      max-width: 100%;
+      display: block;
+    }
+
+    /* Ambient obsidian backdrop */
+    .bg-obsidian {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: -1;
+      background:
+        radial-gradient(ellipse 70% 42% at 50% -8%, rgba(6, 182, 212, 0.18), transparent 65%),
+        radial-gradient(ellipse 45% 35% at 88% 18%, rgba(16, 185, 129, 0.08), transparent 60%),
+        radial-gradient(ellipse 40% 35% at 12% 55%, rgba(99, 102, 241, 0.07), transparent 65%),
+        linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 100% 100%, 56px 56px, 56px 56px;
+    }
+
     .container {
       width: 100%;
-      max-width: 1140px;
+      max-width: 1180px;
       margin: 0 auto;
       padding: 0 24px;
     }
 
-    /* Header / Nav */
+    /* Sticky Glass Header */
     header {
       position: sticky;
       top: 0;
-      z-index: 40;
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      background: rgba(9, 9, 11, 0.8);
-      border-bottom: 1px solid rgba(35, 37, 48, 0.8);
+      z-index: 50;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      background: rgba(5, 6, 8, 0.78);
+      border-bottom: 1px solid var(--border);
     }
 
     .nav {
+      height: 68px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 68px;
       gap: 16px;
     }
 
     .brand {
-      display: inline-flex;
+      display: flex;
       align-items: center;
-      gap: 11px;
+      gap: 10px;
       font-weight: 700;
-      font-size: 1.05rem;
-      letter-spacing: -0.01em;
+      font-size: 1.08rem;
+      letter-spacing: -0.02em;
     }
 
     .brand img {
-      width: 30px;
-      height: 30px;
-      border-radius: 7px;
+      border-radius: 8px;
+      box-shadow: 0 0 18px rgba(34, 211, 238, 0.28);
     }
 
     .brand-tag {
       font-family: var(--mono);
       font-size: 0.72rem;
-      font-weight: 600;
       padding: 2px 8px;
       border-radius: 999px;
+      background: var(--cyan-soft);
       color: var(--cyan);
-      background: rgba(6, 182, 212, 0.12);
-      border: 1px solid rgba(34, 211, 238, 0.25);
+      border: 1px solid rgba(34, 211, 238, 0.28);
     }
 
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 26px;
-      font-size: 0.92rem;
+      gap: 24px;
+      font-size: 0.9rem;
       color: var(--text-muted);
+    }
+
+    .nav-links a {
+      transition: color 0.15s ease;
     }
 
     .nav-links a:hover {
@@ -259,107 +285,128 @@
       justify-content: center;
       gap: 8px;
       padding: 11px 20px;
-      border-radius: var(--radius-sm);
-      font-size: 0.93rem;
+      border-radius: 11px;
       font-weight: 600;
+      font-size: 0.93rem;
       border: 1px solid transparent;
       cursor: pointer;
-      transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+      white-space: nowrap;
     }
 
-    .btn:active {
-      transform: translateY(1px);
+    .btn:hover {
+      transform: translateY(-1px);
+    }
+
+    .btn-sm {
+      padding: 8px 14px;
+      font-size: 0.84rem;
+      border-radius: 9px;
+    }
+
+    .btn-lg {
+      padding: 14px 24px;
+      font-size: 0.98rem;
+      border-radius: 12px;
     }
 
     .btn-primary {
-      background: linear-gradient(135deg, #06b6d4, #0891b2);
-      color: #03151a;
-      box-shadow: 0 8px 28px rgba(6, 182, 212, 0.25);
+      background: linear-gradient(135deg, var(--cyan), var(--cyan-strong));
+      color: #03151b;
+      box-shadow: 0 10px 30px rgba(6, 182, 212, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.35);
     }
 
     .btn-primary:hover {
-      background: linear-gradient(135deg, #22d3ee, #06b6d4);
-      box-shadow: 0 10px 32px rgba(34, 211, 238, 0.35);
+      box-shadow: 0 14px 36px rgba(6, 182, 212, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.45);
     }
 
     .btn-secondary {
-      background: var(--bg-card);
+      background: rgba(255, 255, 255, 0.04);
       color: var(--text);
       border-color: var(--border-strong);
     }
 
     .btn-secondary:hover {
-      background: var(--bg-card-hover);
-      border-color: #3f4456;
+      background: rgba(255, 255, 255, 0.08);
+      border-color: var(--border-cyan);
     }
 
-    .btn-sm {
-      padding: 8px 14px;
-      font-size: 0.85rem;
-    }
-
-    /* Hero */
-    .hero {
-      padding: 72px 0 56px;
-      text-align: center;
-    }
-
-    .status-pills {
+    /* Pills & Eyebrows */
+    .pill-row {
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
-      gap: 10px;
-      margin-bottom: 24px;
+      gap: 8px;
+      margin-bottom: 22px;
     }
 
     .pill {
       display: inline-flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
       padding: 5px 12px;
       border-radius: 999px;
-      font-size: 0.8rem;
-      font-weight: 600;
-      border: 1px solid;
+      letter-spacing: 0.01em;
     }
 
     .pill-emerald {
+      background: var(--emerald-soft);
       color: var(--emerald);
-      background: var(--emerald-bg);
-      border-color: rgba(52, 211, 153, 0.28);
+      border: 1px solid rgba(52, 211, 153, 0.28);
     }
 
     .pill-cyan {
+      background: var(--cyan-soft);
       color: var(--cyan);
-      background: var(--cyan-glow);
-      border-color: rgba(34, 211, 238, 0.28);
+      border: 1px solid rgba(34, 211, 238, 0.28);
     }
 
     .pill-indigo {
+      background: var(--indigo-soft);
       color: var(--indigo);
-      background: var(--indigo-bg);
-      border-color: rgba(129, 140, 248, 0.28);
+      border: 1px solid rgba(129, 140, 248, 0.28);
     }
 
-    h1 {
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--cyan);
+      margin-bottom: 12px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 44px;
+      text-align: center;
+    }
+
+    .hero h1 {
       margin: 0 auto 18px;
-      max-width: 820px;
-      font-size: clamp(2.25rem, 5vw, 3.7rem);
-      line-height: 1.1;
-      letter-spacing: -0.03em;
+      max-width: 900px;
+      font-size: clamp(2.35rem, 5.6vw, 4.15rem);
       font-weight: 800;
+      line-height: 1.07;
+      letter-spacing: -0.038em;
     }
 
     .gradient-text {
-      background: linear-gradient(120deg, #ffffff 25%, #67e8f9 65%, #34d399 100%);
+      background: linear-gradient(135deg, #ffffff 15%, #a5f3fc 58%, #34d399 100%);
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
     }
 
     .hero-sub {
-      margin: 0 auto 30px;
-      max-width: 680px;
+      margin: 0 auto 28px;
+      max-width: 720px;
       font-size: clamp(1rem, 1.8vw, 1.15rem);
       color: var(--text-muted);
     }
@@ -374,281 +421,535 @@
       flex-wrap: wrap;
       justify-content: center;
       gap: 12px;
-      margin-bottom: 18px;
+      margin-bottom: 20px;
     }
 
-    .hero-meta {
+    .platform-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 10px 18px;
       font-size: 0.84rem;
       color: var(--text-dim);
       margin-bottom: 42px;
     }
 
-    .hero-meta a {
-      color: var(--cyan);
-      text-decoration: underline;
-      text-underline-offset: 3px;
+    .platform-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-muted);
     }
 
-    /* Crypto / Trust Strip */
-    .trust-strip {
-      display: grid;
-      grid-template-columns: repeat(5, 1fr);
+    .platform-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+    }
+
+    /* Flagship Window Frame */
+    .hero-stage {
+      position: relative;
+      max-width: 1060px;
+      margin: 0 auto;
+    }
+
+    .hero-stage::before {
+      content: "";
+      position: absolute;
+      inset: -24px -18px;
+      background: radial-gradient(ellipse 65% 55% at 50% 40%, rgba(34, 211, 238, 0.22), rgba(16, 185, 129, 0.08) 50%, transparent 75%);
+      filter: blur(28px);
+      z-index: -1;
+      pointer-events: none;
+    }
+
+    .app-window {
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      background: #090b10;
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(34, 211, 238, 0.08);
+    }
+
+    .app-window-bar {
+      height: 40px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       gap: 12px;
-      margin: 0 auto 72px;
+      background: linear-gradient(180deg, #12151e, #0c0f16);
+      border-bottom: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: var(--text-muted);
     }
 
-    .trust-item {
-      background: var(--bg-elevated);
+    .win-dots {
+      display: flex;
+      gap: 6px;
+    }
+
+    .win-dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.14);
+    }
+
+    .win-dots span:nth-child(1) { background: rgba(251, 113, 133, 0.65); }
+    .win-dots span:nth-child(2) { background: rgba(251, 191, 36, 0.65); }
+    .win-dots span:nth-child(3) { background: rgba(52, 211, 153, 0.65); }
+
+    .win-status {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--emerald);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .zoomable {
+      position: relative;
+      cursor: zoom-in;
+      overflow: hidden;
+      background: #06070a;
+    }
+
+    .zoomable img {
+      width: 100%;
+      height: auto;
+      transition: transform 0.3s ease;
+    }
+
+    .zoomable:hover img {
+      transform: scale(1.012);
+    }
+
+    .zoom-hint {
+      position: absolute;
+      right: 14px;
+      bottom: 14px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(5, 6, 8, 0.82);
+      border: 1px solid var(--border-strong);
+      color: var(--text-muted);
+      backdrop-filter: blur(8px);
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+    }
+
+    .zoomable:hover .zoom-hint {
+      opacity: 1;
+    }
+
+    /* Cryptographic Proof Strip */
+    .crypto-strip {
+      margin: 48px auto 0;
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 12px;
+    }
+
+    .crypto-chip {
+      background: var(--bg-surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      padding: 16px 14px;
+      border-radius: var(--radius);
+      padding: 15px 14px;
       text-align: center;
+      transition: border-color 0.18s ease, transform 0.18s ease;
     }
 
-    .trust-item code {
+    .crypto-chip:hover {
+      border-color: var(--border-cyan);
+      transform: translateY(-2px);
+    }
+
+    .crypto-chip code {
       display: block;
       font-family: var(--mono);
-      font-size: 0.92rem;
+      font-size: 0.86rem;
       font-weight: 700;
       color: var(--cyan);
       margin-bottom: 4px;
     }
 
-    .trust-item span {
-      font-size: 0.78rem;
-      color: var(--text-muted);
+    .crypto-chip span {
+      display: block;
+      font-size: 0.76rem;
+      color: var(--text-dim);
     }
 
-    /* Section Headings */
+    /* Section Framing */
     section {
-      padding: 56px 0;
+      padding: 76px 0;
     }
 
     .section-head {
       text-align: center;
-      max-width: 680px;
-      margin: 0 auto 38px;
+      max-width: 740px;
+      margin: 0 auto 44px;
     }
 
-    .eyebrow {
-      display: inline-block;
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--cyan);
-      margin-bottom: 10px;
-    }
-
-    h2 {
+    .section-head h2 {
       margin: 0 0 12px;
-      font-size: clamp(1.65rem, 3.2vw, 2.35rem);
-      letter-spacing: -0.025em;
-      line-height: 1.2;
+      font-size: clamp(1.75rem, 3.6vw, 2.6rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.14;
     }
 
     .section-head p {
       margin: 0;
       color: var(--text-muted);
-      font-size: 1rem;
+      font-size: 1.02rem;
     }
 
-    /* Screenshot Showcase */
-    .showcase-tabs {
+    /* Interactive Guided Tour */
+    .tour-controls {
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
       gap: 8px;
-      margin-bottom: 20px;
+      margin-bottom: 22px;
     }
 
-    .tab-btn {
-      background: var(--bg-elevated);
+    .tour-tab {
+      background: var(--bg-card);
       color: var(--text-muted);
       border: 1px solid var(--border);
       padding: 9px 15px;
-      border-radius: 999px;
+      border-radius: 10px;
       font-size: 0.86rem;
       font-weight: 600;
       cursor: pointer;
       transition: all 0.15s ease;
     }
 
-    .tab-btn:hover {
+    .tour-tab:hover {
       color: var(--text);
       border-color: var(--border-strong);
     }
 
-    .tab-btn.active {
-      background: rgba(6, 182, 212, 0.14);
+    .tour-tab.active {
+      background: var(--cyan-soft);
       color: var(--cyan);
       border-color: rgba(34, 211, 238, 0.45);
+      box-shadow: 0 0 20px rgba(34, 211, 238, 0.12);
     }
 
-    .showcase-frame {
-      background: var(--bg-elevated);
-      border: 1px solid var(--border-strong);
-      border-radius: 16px;
-      padding: 10px;
-      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(34, 211, 238, 0.08);
-    }
-
-    .showcase-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 6px 12px 12px;
-      font-size: 0.82rem;
-      color: var(--text-muted);
-    }
-
-    .window-dots {
-      display: flex;
-      gap: 7px;
-    }
-
-    .window-dots span {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: #27272a;
-    }
-
-    .showcase-img-wrap {
-      position: relative;
-      border-radius: 10px;
-      overflow: hidden;
-      background: #050507;
-      border: 1px solid var(--border);
-      cursor: zoom-in;
-    }
-
-    .showcase-img-wrap img {
-      display: block;
-      width: 100%;
-      height: auto;
-    }
-
-    .showcase-caption {
-      margin: 14px 4px 4px;
+    .tour-caption {
+      padding: 16px 20px;
       display: flex;
       flex-wrap: wrap;
+      align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      font-size: 0.86rem;
+      gap: 12px;
+      background: #0c0f16;
+      border-top: 1px solid var(--border);
+      font-size: 0.88rem;
       color: var(--text-muted);
     }
 
-    /* Features Grid */
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 18px;
+    .tour-caption strong {
+      color: var(--text);
     }
 
-    .card {
+    /* All 5 Screenshot Spotlights (Alternating Deep Dives) */
+    .spotlights {
+      display: grid;
+      gap: 56px;
+    }
+
+    .spotlight {
+      display: grid;
+      grid-template-columns: 1fr 1.32fr;
+      gap: 36px;
+      align-items: center;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0.008));
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 32px;
+    }
+
+    .spotlight.reverse {
+      grid-template-columns: 1.32fr 1fr;
+    }
+
+    .spotlight.reverse .spotlight-media {
+      order: -1;
+    }
+
+    .spotlight-copy h3 {
+      margin: 0 0 12px;
+      font-size: clamp(1.35rem, 2.4vw, 1.75rem);
+      font-weight: 750;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+    }
+
+    .spotlight-copy p {
+      margin: 0 0 18px;
+      color: var(--text-muted);
+      font-size: 0.96rem;
+    }
+
+    .check-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: grid;
+      gap: 10px;
+    }
+
+    .check-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    .check-list li strong {
+      color: var(--text);
+    }
+
+    .check-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      flex-shrink: 0;
+      margin-top: 2px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      font-size: 0.74rem;
+      font-weight: 800;
+    }
+
+    .spotlight-media .app-window {
+      border-radius: 14px;
+    }
+
+    /* 12-Module Bento Grid */
+    .modules-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+    }
+
+    .module-card {
       background: var(--bg-card);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 24px;
-      transition: border-color 0.2s ease, transform 0.2s ease;
+      padding: 20px;
+      transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;
     }
 
-    .card:hover {
-      border-color: rgba(34, 211, 238, 0.35);
+    .module-card:hover {
+      background: var(--bg-card-hover);
+      border-color: var(--border-cyan);
       transform: translateY(-2px);
     }
 
-    .card-icon {
-      width: 40px;
-      height: 40px;
+    .module-icon {
+      width: 38px;
+      height: 38px;
       border-radius: 10px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      background: rgba(6, 182, 212, 0.12);
+      margin-bottom: 14px;
+      background: var(--cyan-soft);
       color: var(--cyan);
-      border: 1px solid rgba(34, 211, 238, 0.22);
-      margin-bottom: 16px;
+      border: 1px solid rgba(34, 211, 238, 0.24);
     }
 
-    .card h3 {
-      margin: 0 0 8px;
-      font-size: 1.08rem;
-      letter-spacing: -0.01em;
-    }
-
-    .card p {
-      margin: 0;
-      font-size: 0.91rem;
-      color: var(--text-muted);
-    }
-
-    /* Security Architecture Box */
-    .security-panel {
-      background: linear-gradient(180deg, rgba(19, 20, 26, 0.95), rgba(12, 13, 18, 0.98));
-      border: 1px solid var(--border-strong);
-      border-radius: 18px;
-      padding: 36px;
-      display: grid;
-      grid-template-columns: 1.15fr 1fr;
-      gap: 32px;
-      align-items: center;
-    }
-
-    .security-list {
-      list-style: none;
-      padding: 0;
-      margin: 18px 0 0;
-      display: grid;
-      gap: 12px;
-    }
-
-    .security-list li {
-      display: flex;
-      gap: 10px;
-      font-size: 0.93rem;
-      color: var(--text-muted);
-    }
-
-    .security-list strong {
-      color: var(--text);
-    }
-
-    .check {
+    .module-icon.emerald {
+      background: var(--emerald-soft);
       color: var(--emerald);
+      border-color: rgba(52, 211, 153, 0.24);
+    }
+
+    .module-icon.indigo {
+      background: var(--indigo-soft);
+      color: var(--indigo);
+      border-color: rgba(129, 140, 248, 0.26);
+    }
+
+    .module-icon.amber {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border-color: rgba(251, 191, 36, 0.26);
+    }
+
+    .module-card h3 {
+      margin: 0 0 6px;
+      font-size: 0.98rem;
       font-weight: 700;
-      flex-shrink: 0;
+    }
+
+    .module-card p {
+      margin: 0;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.85em;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--cyan);
+    }
+
+    /* Architecture / Zero-Knowledge Visual Flow */
+    .arch-box {
+      background: linear-gradient(180deg, #0d1018, #080a0f);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 36px;
+    }
+
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin: 26px 0 32px;
+    }
+
+    .flow-step {
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      position: relative;
+    }
+
+    .flow-num {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--cyan);
+      margin-bottom: 8px;
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--cyan-soft);
+    }
+
+    .flow-step h3 {
+      margin: 0 0 6px;
+      font-size: 1rem;
+    }
+
+    .flow-step p {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--text-muted);
+    }
+
+    .arch-grid {
+      display: grid;
+      grid-template-columns: 1.1fr 1fr;
+      gap: 28px;
+      align-items: start;
     }
 
     .spec-table {
-      background: #0a0b0f;
+      background: #06080c;
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: var(--radius);
       overflow: hidden;
     }
 
     .spec-row {
       display: flex;
       justify-content: space-between;
-      gap: 12px;
+      align-items: center;
+      gap: 14px;
       padding: 12px 16px;
       border-bottom: 1px solid var(--border);
-      font-size: 0.85rem;
+      font-size: 0.86rem;
     }
 
     .spec-row:last-child {
       border-bottom: none;
     }
 
-    .spec-row span:first-child {
+    .spec-row span {
       color: var(--text-muted);
     }
 
     .spec-row code {
-      font-family: var(--mono);
-      color: var(--cyan);
+      background: transparent;
+      padding: 0;
       text-align: right;
+    }
+
+    /* Free Forever vs Paywall Strip */
+    .free-banner {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(6, 182, 212, 0.1) 55%, rgba(15, 18, 25, 0.95));
+      border: 1px solid rgba(52, 211, 153, 0.34);
+      border-radius: var(--radius-lg);
+      padding: 36px;
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 28px;
+      align-items: center;
+    }
+
+    .free-price {
+      font-size: clamp(2.4rem, 4.5vw, 3.4rem);
+      font-weight: 850;
+      letter-spacing: -0.04em;
+      line-height: 1;
+      color: var(--emerald);
+      margin-bottom: 8px;
+    }
+
+    .free-price span {
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      letter-spacing: 0;
+    }
+
+    .free-metrics {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+    }
+
+    .metric-box {
+      background: rgba(5, 6, 8, 0.65);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+    }
+
+    .metric-box strong {
+      display: block;
+      font-size: 1.05rem;
+      color: var(--text);
+      margin-bottom: 2px;
+    }
+
+    .metric-box span {
+      font-size: 0.8rem;
+      color: var(--text-muted);
     }
 
     /* Download Section */
@@ -656,7 +957,7 @@
       display: grid;
       grid-template-columns: repeat(2, 1fr);
       gap: 18px;
-      margin-bottom: 20px;
+      margin-bottom: 16px;
     }
 
     .download-card {
@@ -671,12 +972,12 @@
     }
 
     .download-card.featured {
-      border-color: rgba(34, 211, 238, 0.4);
-      background: linear-gradient(180deg, rgba(6, 182, 212, 0.08), var(--bg-card) 45%);
+      border-color: rgba(34, 211, 238, 0.44);
+      background: linear-gradient(180deg, rgba(6, 182, 212, 0.1), var(--bg-card) 48%);
     }
 
     .download-card h3 {
-      margin: 0 0 6px;
+      margin: 0 0 8px;
       font-size: 1.15rem;
     }
 
@@ -686,48 +987,81 @@
       color: var(--text-muted);
     }
 
-    .checksum-box {
-      background: var(--bg-elevated);
+    .cmd-box {
+      background: var(--bg-surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
-      padding: 16px 18px;
+      padding: 15px 18px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
+      margin-top: 12px;
     }
 
-    .checksum-label {
-      font-size: 0.78rem;
+    .cmd-label {
+      font-size: 0.74rem;
       text-transform: uppercase;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.08em;
       color: var(--text-dim);
       margin-bottom: 4px;
     }
 
-    .checksum-hash {
+    .cmd-value {
       font-family: var(--mono);
-      font-size: 0.83rem;
+      font-size: 0.82rem;
       color: var(--emerald);
       word-break: break-all;
     }
 
     .notice {
       margin-top: 16px;
-      padding: 14px 18px;
+      padding: 15px 18px;
       border-radius: var(--radius-sm);
-      background: var(--amber-bg);
+      background: var(--amber-soft);
       border: 1px solid rgba(251, 191, 36, 0.28);
       font-size: 0.86rem;
       color: #fde68a;
     }
 
-    /* FAQ */
+    /* Guides & FAQ */
+    .guides-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    .guide-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      display: block;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .guide-card:hover {
+      border-color: var(--border-cyan);
+      transform: translateY(-2px);
+    }
+
+    .guide-card h3 {
+      margin: 0 0 8px;
+      font-size: 1.04rem;
+      color: var(--text);
+    }
+
+    .guide-card p {
+      margin: 0;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+
     .faq-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
-      gap: 16px;
+      gap: 14px;
     }
 
     details {
@@ -739,7 +1073,7 @@
 
     summary {
       font-weight: 600;
-      font-size: 0.96rem;
+      font-size: 0.95rem;
       cursor: pointer;
       list-style: none;
       display: flex;
@@ -774,7 +1108,7 @@
     footer {
       border-top: 1px solid var(--border);
       padding: 36px 0 48px;
-      margin-top: 32px;
+      margin-top: 24px;
       color: var(--text-dim);
       font-size: 0.88rem;
     }
@@ -797,64 +1131,112 @@
       color: var(--cyan);
     }
 
-    /* Lightbox */
+    /* Fullscreen Gallery Lightbox */
     .lightbox {
       position: fixed;
       inset: 0;
       z-index: 100;
       display: none;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
+      gap: 14px;
       padding: 24px;
-      background: rgba(0, 0, 0, 0.88);
-      backdrop-filter: blur(8px);
-      cursor: zoom-out;
+      background: rgba(3, 4, 6, 0.93);
+      backdrop-filter: blur(10px);
     }
 
     .lightbox.open {
       display: flex;
     }
 
+    .lightbox-top {
+      width: 100%;
+      max-width: 1280px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    .lightbox-img-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      max-width: 94vw;
+      max-height: 82vh;
+    }
+
     .lightbox img {
-      max-width: 95vw;
-      max-height: 90vh;
-      border-radius: 10px;
+      max-width: 94vw;
+      max-height: 82vh;
+      border-radius: 12px;
       border: 1px solid var(--border-strong);
-      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
+      box-shadow: 0 28px 90px rgba(0, 0, 0, 0.85);
+    }
+
+    .lb-nav {
+      display: flex;
+      gap: 10px;
     }
 
     /* Responsive */
-    @media (max-width: 960px) {
-      .trust-strip {
+    @media (max-width: 1060px) {
+      .crypto-strip {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .modules-grid {
         grid-template-columns: repeat(2, 1fr);
       }
-      .features-grid {
-        grid-template-columns: repeat(2, 1fr);
-      }
-      .security-panel {
+      .spotlight,
+      .spotlight.reverse {
         grid-template-columns: 1fr;
-        padding: 26px;
+      }
+      .spotlight.reverse .spotlight-media {
+        order: 0;
+      }
+      .arch-grid,
+      .free-banner {
+        grid-template-columns: 1fr;
       }
     }
 
-    @media (max-width: 720px) {
+    @media (max-width: 760px) {
       .nav-links {
         display: none;
       }
-      .features-grid,
+      .hero {
+        padding: 48px 0 32px;
+      }
+      section {
+        padding: 54px 0;
+      }
+      .crypto-strip {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .modules-grid,
+      .flow-steps,
       .download-grid,
-      .faq-grid {
+      .guides-grid,
+      .faq-grid,
+      .free-metrics {
         grid-template-columns: 1fr;
       }
-      .hero {
-        padding: 48px 0 36px;
+      .spotlight,
+      .arch-box,
+      .free-banner {
+        padding: 22px;
       }
     }
   </style>
 </head>
 <body>
-  <div class="bg-mesh" aria-hidden="true"></div>
+  <div class="bg-obsidian" aria-hidden="true"></div>
 
+  <!-- Header -->
   <header>
     <div class="container nav">
       <a href="#top" class="brand" aria-label="KeyAnvil Password Manager Home">
@@ -864,10 +1246,10 @@
       </a>
 
       <nav class="nav-links" aria-label="Main navigation">
-        <a href="#screenshots">Screenshots</a>
-        <a href="#features">Features</a>
+        <a href="#tour">Product Tour</a>
+        <a href="#modules">Modules</a>
+        <a href="#architecture">Security</a>
         <a href="comparison.html">Comparison</a>
-        <a href="security.html">Security</a>
         <a href="migration-guide.html">Migration</a>
         <a href="#download">Download</a>
       </nav>
@@ -877,238 +1259,491 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.98 10.98 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
           GitHub
         </a>
-        <a class="btn btn-primary btn-sm" href="#download">Download</a>
+        <a class="btn btn-primary btn-sm" href="#download">Download Free</a>
       </div>
     </div>
   </header>
 
   <main id="top">
-    <!-- Hero -->
+    <!-- Hero Section -->
     <section class="hero">
       <div class="container">
-        <div class="status-pills">
-          <span class="pill pill-emerald">● 100% Offline · Zero Cloud</span>
+        <div class="pill-row">
+          <span class="pill pill-emerald">● 100% Offline · Zero HTTP Crates</span>
           <span class="pill pill-cyan">Rust + Tauri v2 + React 19</span>
-          <span class="pill pill-indigo">Open Source · MIT License</span>
+          <span class="pill pill-indigo">Free Forever · MIT Open Source</span>
         </div>
 
         <h1>
-          <span class="gradient-text">KeyAnvil Password Manager</span>
+          <span class="gradient-text">One Hardened Offline Vault.<br />Zero Cloud. Zero Subscriptions.</span>
         </h1>
 
         <p class="hero-sub">
-          A hardened, <strong>100% offline desktop password manager for Windows</strong> built by
-          <strong>Muhammad Aneeq Khan (<a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan);">@aneeq814</a>)</strong>.
-          Protect logins, 2FA authenticator codes, encrypted photos &amp; videos, and browser autofill completely locally with <strong>Argon2id</strong> and <strong>AES-256-GCM</strong>.
+          <strong>KeyAnvil</strong> replaces scattered password managers, 2FA apps, and private file lockers with a single <strong>100% local encrypted vault for Windows</strong> — powered by <strong>Argon2id</strong>, <strong>AES-256-GCM</strong>, offline QR scanning, an encrypted media vault, and zero-port Named Pipe browser autofill.
         </p>
 
         <div class="hero-cta">
-          <a class="btn btn-primary" href="https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/KeyAnvil_1.2.1_x64-setup.exe">
+          <a class="btn btn-primary btn-lg" href="https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/KeyAnvil_1.2.1_x64-setup.exe">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             Download for Windows (v1.2.1 · 2.16 MB)
           </a>
-          <a class="btn btn-secondary" href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer">
-            View Source on GitHub
+          <a class="btn btn-secondary btn-lg" href="#tour">
+            Explore All 5 Views
+          </a>
+          <a class="btn btn-secondary btn-lg" href="https://github.com/aneeq814/IronVault-Password-Manager" target="_blank" rel="noopener noreferrer">
+            Inspect Rust Source
           </a>
         </div>
 
-        <p class="hero-meta">
-          Windows 10 / 11 (64-bit) · Also includes an
-          <a href="https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/KeyAnvil-Browser-Extension-v1.2.1.zip">Offline Browser Extension</a>
-          for Chrome, Edge, Brave &amp; Firefox.
-        </p>
+        <div class="platform-bar" aria-label="Supported platforms and browsers">
+          <span class="platform-item"><span class="platform-dot"></span>Windows 10 / 11 (64-bit)</span>
+          <span class="platform-item">Chrome · Edge · Brave · Firefox Extension</span>
+          <span class="platform-item">Built by <a href="https://github.com/aneeq814" target="_blank" rel="noopener noreferrer" style="color: var(--cyan); font-weight: 600;">Muhammad Aneeq Khan (@aneeq814)</a></span>
+        </div>
 
-        <!-- Cryptography Strip -->
-        <div class="trust-strip" aria-label="Security highlights">
-          <div class="trust-item">
+        <!-- Flagship Hero Preview -->
+        <div class="hero-stage">
+          <div class="app-window">
+            <div class="app-window-bar">
+              <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <span>KeyAnvil Desktop — Vault Dashboard &amp; Live 2FA Inspector</span>
+              <span class="win-status">● 100% Offline · Screen Shield Active</span>
+            </div>
+            <div class="zoomable" data-lightbox-index="0" title="Click to inspect full-resolution screenshot">
+              <img src="screenshots/vault-dashboard.png" alt="KeyAnvil Password Manager desktop dashboard showing offline mode, live 2FA codes, folders, and item inspector" loading="eager" />
+              <span class="zoom-hint">Click to zoom</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cryptographic Proof Strip -->
+        <div class="crypto-strip" aria-label="Cryptographic and security guarantees">
+          <div class="crypto-chip">
             <code>Argon2id</code>
             <span>64 MiB · 256-bit salts</span>
           </div>
-          <div class="trust-item">
+          <div class="crypto-chip">
             <code>AES-256-GCM</code>
-            <span>Authenticated + HKDF</span>
+            <span>Canonical header AAD</span>
           </div>
-          <div class="trust-item">
-            <code>0 Network Calls</code>
+          <div class="crypto-chip">
+            <code>HKDF-SHA256</code>
+            <span>Isolated subkeys</span>
+          </div>
+          <div class="crypto-chip">
+            <code>0 Network</code>
             <span>No HTTP client crates</span>
           </div>
-          <div class="trust-item">
+          <div class="crypto-chip">
+            <code>Named Pipes</code>
+            <span>Zero open TCP ports</span>
+          </div>
+          <div class="crypto-chip">
             <code>Screen Shield</code>
             <span>WDA_EXCLUDEFROMCAPTURE</span>
           </div>
-          <div class="trust-item">
-            <code>Windows Hello</code>
-            <span>DPAPI + Local 2FA</span>
-          </div>
         </div>
       </div>
     </section>
 
-    <!-- Interactive Screenshots -->
-    <section id="screenshots" style="padding-top: 8px;">
+    <!-- Interactive Product Tour -->
+    <section id="tour">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">Interface Preview</span>
-          <h2>Clean, Dark &amp; Built for Speed</h2>
-          <p>Explore KeyAnvil's desktop interface. Click any tab below—or click the image to zoom in.</p>
+          <span class="eyebrow">Interactive Preview</span>
+          <h2>Tour Every Workspace Inside KeyAnvil</h2>
+          <p>Switch between all 5 real desktop interfaces below—or scroll down to explore every view in full detail. Click any image to open the full-resolution gallery.</p>
         </div>
 
-        <div class="showcase-tabs" role="tablist" aria-label="KeyAnvil screenshots">
-          <button class="tab-btn active" role="tab" aria-selected="true"
-            data-img="screenshots/vault-dashboard.png"
-            data-title="Vault Dashboard &amp; Item Inspector"
-            data-desc="Organize logins, cards, identities, SSH keys, and attachments with instant search and built-in 2FA codes.">
-            Vault Dashboard
-          </button>
-          <button class="tab-btn" role="tab" aria-selected="false"
-            data-img="screenshots/authenticator.png"
-            data-title="Live TOTP Authenticator &amp; Offline QR Scanning"
-            data-desc="Synchronized 30-second countdown rings with 100% offline screen capture, clipboard, and Google Authenticator bulk QR import.">
-            TOTP Authenticator
-          </button>
-          <button class="tab-btn" role="tab" aria-selected="false"
-            data-img="screenshots/media-vault.png"
-            data-title="Encrypted Photos &amp; Videos Vault"
-            data-desc="Chunked AES-256-GCM media gallery with in-memory video seeking and zero decrypted temp files written to disk.">
-            Encrypted Media
-          </button>
-          <button class="tab-btn" role="tab" aria-selected="false"
-            data-img="screenshots/health-audit.png"
-            data-title="Offline Health Audit &amp; Access Log"
-            data-desc="Detect weak, reused, or stale passwords, run offline HIBP SHA-1 breach checks, and review encrypted security logs.">
-            Health Audit
-          </button>
-          <button class="tab-btn" role="tab" aria-selected="false"
-            data-img="screenshots/unlock-screen.png"
-            data-title="Hardened Unlock Screen"
-            data-desc="Master Password, optional Keyfile, Vault 2FA, rate limiting, and opt-in Windows Hello fast unlock.">
-            Unlock Screen
-          </button>
+        <div class="tour-controls" role="tablist" aria-label="KeyAnvil interface tour">
+          <button class="tour-tab active" role="tab" aria-selected="true" data-index="0">1. Vault Dashboard</button>
+          <button class="tour-tab" role="tab" aria-selected="false" data-index="1">2. TOTP Authenticator</button>
+          <button class="tour-tab" role="tab" aria-selected="false" data-index="2">3. Encrypted Media Vault</button>
+          <button class="tour-tab" role="tab" aria-selected="false" data-index="3">4. Health Audit &amp; Logs</button>
+          <button class="tour-tab" role="tab" aria-selected="false" data-index="4">5. Hardened Unlock</button>
         </div>
 
-        <div class="showcase-frame">
-          <div class="showcase-bar">
-            <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <span id="showcase-title">Vault Dashboard &amp; Item Inspector</span>
-            <span style="font-family: var(--mono); color: var(--emerald);">● Offline Mode</span>
+        <div class="app-window" style="max-width: 1060px; margin: 0 auto;">
+          <div class="app-window-bar">
+            <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <span id="tour-title">Vault Dashboard &amp; Item Inspector</span>
+            <span class="win-status">● Synthetic Demo Vault</span>
           </div>
-          <div class="showcase-img-wrap" id="showcase-zoom" title="Click to enlarge screenshot">
-            <img id="showcase-img"
-              src="screenshots/vault-dashboard.png"
-              alt="KeyAnvil Password Manager Vault Dashboard and Item Inspector"
-              loading="eager" />
+          <div class="zoomable" id="tour-zoom" data-lightbox-index="0">
+            <img id="tour-img" src="screenshots/vault-dashboard.png" alt="KeyAnvil Vault Dashboard and Item Inspector" loading="lazy" />
+            <span class="zoom-hint">Click to zoom · Use ← → keys</span>
           </div>
-          <div class="showcase-caption">
-            <span id="showcase-desc">Organize logins, cards, identities, SSH keys, and attachments with instant search and built-in 2FA codes.</span>
-            <span>All screenshots use synthetic demo data.</span>
+          <div class="tour-caption">
+            <span id="tour-desc"><strong>Vault Dashboard:</strong> Manage logins, payment cards, identities, SSH/recovery keys, live 2FA codes, custom fields, and encrypted attachments with instant search.</span>
+            <div style="display: flex; gap: 8px;">
+              <button class="btn btn-secondary btn-sm" id="tour-prev" type="button">← Prev</button>
+              <button class="btn btn-secondary btn-sm" id="tour-next" type="button">Next →</button>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Core Features -->
-    <section id="features">
+    <!-- All 5 Dedicated Screenshot Spotlights -->
+    <section id="spotlights" style="padding-top: 12px;">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">Capabilities</span>
-          <h2>Everything You Need—Without the Cloud</h2>
-          <p>Designed from the ground up in Rust and TypeScript so your secrets never leave your machine.</p>
+          <span class="eyebrow">Every Screen · Built for Privacy</span>
+          <h2>All Five Core Views, Engineered in Rust</h2>
+          <p>Every feature below runs 100% locally in Rust memory—no cloud accounts, no background syncing, and no decrypted temporary files.</p>
         </div>
 
-        <div class="features-grid">
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <div class="spotlights">
+          <!-- Spotlight 1: Vault Dashboard -->
+          <article class="spotlight">
+            <div class="spotlight-copy">
+              <span class="eyebrow">01 · Unified Vault Inspector</span>
+              <h3>Passwords, Cards, Identities &amp; Keys—All in One Fast Workspace</h3>
+              <p>Find any credential instantly with keyboard-first navigation (<code>Ctrl+K</code>, <code>ArrowUp/Down</code>, <code>Ctrl+Shift+U/P/T/A</code>), folders, tags, favorites, and soft-delete trash.</p>
+              <ul class="check-list">
+                <li><span class="check-icon">✓</span><span><strong>Built-in 2FA &amp; Password History:</strong> View synchronized TOTP codes alongside logins and restore any of the last 10 rotated passwords.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Encrypted Document Attachments:</strong> Attach PDFs, IDs, or <code>.pem</code>/<code>.p12</code> certificates up to 50 MB as AES-256-GCM <code>.ivatt</code> blobs with in-app preview.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Per-Item Re-Prompt:</strong> Sensitive items stay redacted inside Rust until you re-verify your Master Password (15-second clearance window).</span></li>
+              </ul>
             </div>
-            <h3>Modern Cryptography</h3>
-            <p>Argon2id key derivation (64 MiB default), AES-256-GCM authenticated encryption with canonical header AAD, HKDF-SHA256 subkeys, and memory zeroization (<code>zeroize</code> + <code>secrecy</code>).</p>
+            <div class="spotlight-media">
+              <div class="app-window">
+                <div class="app-window-bar">
+                  <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                  <span>Vault Dashboard</span>
+                  <span class="win-status">● Local IPC</span>
+                </div>
+                <div class="zoomable" data-lightbox-index="0">
+                  <img src="screenshots/vault-dashboard.png" alt="KeyAnvil Vault Dashboard with folders, login inspector, live TOTP code, and custom fields" loading="lazy" />
+                  <span class="zoom-hint">Click to enlarge</span>
+                </div>
+              </div>
+            </div>
           </article>
 
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <!-- Spotlight 2: Live TOTP Authenticator -->
+          <article class="spotlight reverse">
+            <div class="spotlight-copy">
+              <span class="eyebrow">02 · Offline 2FA Authenticator</span>
+              <h3>Live TOTP Dashboard &amp; Zero-Network QR Scanner</h3>
+              <p>Keep all your 2FA codes inside your encrypted desktop vault with synchronized 30-second countdown rings computed natively in Rust (RFC 6238).</p>
+              <ul class="check-list">
+                <li><span class="check-icon">✓</span><span><strong>Scan QR Directly From Screen:</strong> One click hides KeyAnvil briefly, captures the QR code on your display, and decodes it completely offline.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Clipboard &amp; Image Import:</strong> Snip any QR with <code>Win+Shift+S</code> and press <code>Ctrl+V</code>—supports dark-mode QR codes too.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Google Authenticator Bulk Migration:</strong> Decode <code>otpauth-migration://</code> export QR codes offline to migrate dozens of accounts in seconds.</span></li>
+              </ul>
             </div>
-            <h3>Windows Security Hardening</h3>
-            <p>Anti-Screen-Capture Shield (<code>WDA_EXCLUDEFROMCAPTURE</code>), auto-clearing clipboard excluded from <code>Win+V</code> &amp; Cloud Clipboard, and automatic lock on idle, sleep, or <code>Win+L</code>.</p>
+            <div class="spotlight-media">
+              <div class="app-window">
+                <div class="app-window-bar">
+                  <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                  <span>Live TOTP Authenticator</span>
+                  <span class="win-status">● RFC 6238 Rust</span>
+                </div>
+                <div class="zoomable" data-lightbox-index="1">
+                  <img src="screenshots/authenticator.png" alt="KeyAnvil Live TOTP Authenticator showing synchronized 30-second countdown rings, screen QR capture, and protected accounts" loading="lazy" />
+                  <span class="zoom-hint">Click to enlarge</span>
+                </div>
+              </div>
+            </div>
           </article>
 
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <!-- Spotlight 3: Encrypted Photos & Videos Vault -->
+          <article class="spotlight">
+            <div class="spotlight-copy">
+              <span class="eyebrow">03 · Encrypted Media Vault</span>
+              <h3>Private Photos &amp; Videos With Zero Decrypted Temp Files</h3>
+              <p>Store passport scans, recovery sheets, personal photos, and private videos in a dedicated AES-256-GCM media gallery right beside your vault.</p>
+              <ul class="check-list">
+                <li><span class="check-icon">✓</span><span><strong>Chunked AES-256-GCM Sidecar Store:</strong> Every photo, thumbnail, and video is encrypted into authenticated <code>.ivblob</code> and <code>.ivthumb</code> files.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>In-Memory Video Streaming:</strong> Fullscreen lightbox with zoom and smooth HTTP Range video seeking—never writes plaintext videos to disk.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Safe Drag-and-Drop Import:</strong> Optional <em>Delete original after encrypting</em> toggle removes unencrypted copies only after verifying the encrypted blob.</span></li>
+              </ul>
             </div>
-            <h3>Offline Browser Autofill &amp; Auto-Type</h3>
-            <p>MV3 extension for Chrome, Edge, Brave &amp; Firefox using owner-scoped Windows Named Pipes (no TCP ports) with AES-GCM pairing—plus KeePass-style <code>Ctrl+Alt+A</code> Global Auto-Type.</p>
+            <div class="spotlight-media">
+              <div class="app-window">
+                <div class="app-window-bar">
+                  <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                  <span>Encrypted Photos &amp; Videos</span>
+                  <span class="win-status">● Zero Temp Files</span>
+                </div>
+                <div class="zoomable" data-lightbox-index="2">
+                  <img src="screenshots/media-vault.png" alt="KeyAnvil Encrypted Photos and Videos gallery with chunked AES-256-GCM blobs and video streaming" loading="lazy" />
+                  <span class="zoom-hint">Click to enlarge</span>
+                </div>
+              </div>
+            </div>
           </article>
 
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          <!-- Spotlight 4: Offline Health Audit & Access Log -->
+          <article class="spotlight reverse">
+            <div class="spotlight-copy">
+              <span class="eyebrow">04 · Health Audit &amp; Access Log</span>
+              <h3>Local Password Health, Offline HIBP Check &amp; Audit Trail</h3>
+              <p>Audit every credential without sending a single hash prefix over the internet, and inspect a tamper-resistant security log stored inside your encrypted vault.</p>
+              <ul class="check-list">
+                <li><span class="check-icon">✓</span><span><strong>Instant Local Health Score:</strong> Flags weak passwords, reused credentials, stale logins (&gt;365 days), HTTP URLs, expiring cards, and accounts missing 2FA.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>100% Offline HIBP Binary Search:</strong> Run <code>O(log N)</code> binary search directly against a local Have I Been Pwned SHA-1 file with zero API requests.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Encrypted Local Security Log:</strong> Tracks unlocks, failed attempts, re-prompts, `.ivbackup` creations, and CSV shred events inside <code>personal.vault</code>.</span></li>
+              </ul>
             </div>
-            <h3>Built-in TOTP &amp; Offline QR Scanner</h3>
-            <p>Dedicated 2FA Authenticator tab with live countdown rings and offline QR scanning from your screen, clipboard (<code>Win+Shift+S</code>), or images—including Google Authenticator migration QR codes.</p>
+            <div class="spotlight-media">
+              <div class="app-window">
+                <div class="app-window-bar">
+                  <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                  <span>Vault Health Audit &amp; Access Log</span>
+                  <span class="win-status">● Zero Breach APIs</span>
+                </div>
+                <div class="zoomable" data-lightbox-index="3">
+                  <img src="screenshots/health-audit.png" alt="KeyAnvil Offline Vault Health Audit displaying 94/100 score, local HIBP SHA-1 check, and encrypted access log" loading="lazy" />
+                  <span class="zoom-hint">Click to enlarge</span>
+                </div>
+              </div>
+            </div>
           </article>
 
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <!-- Spotlight 5: Hardened Unlock Screen -->
+          <article class="spotlight">
+            <div class="spotlight-copy">
+              <span class="eyebrow">05 · Defense-in-Depth Unlock</span>
+              <h3>Multi-Factor Unlock &amp; OS-Level Windows Hardening</h3>
+              <p>Your vault stays encrypted on disk and in memory until unlocked—protected by rate limiting, Windows capture shielding, and automatic session lock monitors.</p>
+              <ul class="check-list">
+                <li><span class="check-icon">✓</span><span><strong>Flexible Unlock Factors:</strong> Combine Master Password, optional 64-byte CSPRNG Keyfile, Vault 2FA (TOTP + recovery codes), Quick PIN, and opt-in Windows Hello (WinRT + DPAPI).</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Anti-Screen-Capture Shield:</strong> Enables <code>WDA_EXCLUDEFROMCAPTURE</code> by default to block screenshots and screen recorders.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Smart Auto-Lock &amp; Clipboard Scrub:</strong> Locks on app idle, OS idle, <code>Win+L</code>, sleep/hibernate, or minimize to tray—and excludes copied secrets from <code>Win+V</code> &amp; Cloud Clipboard.</span></li>
+              </ul>
             </div>
-            <h3>Encrypted Photos, Videos &amp; Files</h3>
-            <p>Store private photos, videos, and document attachments (PDFs, IDs, <code>.pem</code> certs up to 50 MB) as chunked AES-256-GCM blobs with in-memory streaming and zero plaintext temp files.</p>
-          </article>
-
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+            <div class="spotlight-media">
+              <div class="app-window">
+                <div class="app-window-bar">
+                  <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                  <span>Hardened Unlock Screen</span>
+                  <span class="win-status">● Argon2id + DPAPI</span>
+                </div>
+                <div class="zoomable" data-lightbox-index="4">
+                  <img src="screenshots/unlock-screen.png" alt="KeyAnvil Hardened Unlock Screen with Master Password, 2FA verification, and Windows Hello unlock" loading="lazy" />
+                  <span class="zoom-hint">Click to enlarge</span>
+                </div>
+              </div>
             </div>
-            <h3>Backups, Importers &amp; Health Audit</h3>
-            <p>One-click encrypted <code>.ivbackup</code> bundles, importers for Chrome, Edge, Bitwarden &amp; KeePass with optional CSV shredding, plus offline HIBP breach checking and encrypted access logs.</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Security Verification -->
-    <section id="security">
+    <!-- 12-Module Bento Grid -->
+    <section id="modules">
       <div class="container">
-        <div class="security-panel">
-          <div>
-            <span class="eyebrow">Verifiable Offline Architecture</span>
-            <h2>Zero Cloud Accounts. Zero Telemetry.</h2>
-            <p style="color: var(--text-muted); margin-top: 8px;">
-              KeyAnvil compiles with <strong>zero HTTP client crates</strong> and a strict Content Security Policy.
-              Disconnect from Wi-Fi or block <code>keyanvil.exe</code> in Windows Defender Firewall and every single feature keeps working identically.
+        <div class="section-head">
+          <span class="eyebrow">Complete Local Ecosystem</span>
+          <h2>12 Built-In Modules Inside One 2.16 MB App</h2>
+          <p>Everything you need to secure your digital life locally—without juggling five separate subscriptions.</p>
+        </div>
+
+        <div class="modules-grid">
+          <article class="module-card">
+            <div class="module-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <h3>Logins &amp; History</h3>
+            <p>Multi-URL matching, built-in TOTP, custom fields, 10-entry password history, and per-window Auto-Type rules.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon emerald" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            </div>
+            <h3>Live 2FA &amp; QR Scan</h3>
+            <p>Synchronized 30s TOTP dashboard with screen capture, clipboard paste, and Google Authenticator bulk QR import.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon indigo" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            </div>
+            <h3>Payment Cards</h3>
+            <p>Store card numbers, CVV, PINs, and expiry dates with instant masked copy and browser card autofill.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon amber" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            </div>
+            <h3>Identities &amp; Gov IDs</h3>
+            <p>Structured contact info plus masked National ID/CNIC, Passport, Driver's License, and Tax ID/SSN fields.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon amber" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            </div>
+            <h3>Recovery &amp; SSH Keys</h3>
+            <p>Dedicated masked fields for SSH private keys, API tokens, seed phrases, and passphrases with custom fields.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            </div>
+            <h3>Secure Notes &amp; Files</h3>
+            <p>Encrypted notes plus per-item file attachments (PDFs, certs, IDs up to 50 MB) with zero-temp-file preview.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon indigo" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            </div>
+            <h3>Photos &amp; Videos Vault</h3>
+            <p>Chunked AES-256-GCM media gallery with encrypted thumbnails and in-memory HTTP Range video playback.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon emerald" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            </div>
+            <h3>Offline Browser Autofill</h3>
+            <p>MV3 extension for Chrome, Edge, Brave &amp; Firefox over Windows Named Pipes with 6-digit visual AES-GCM pairing.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
+            </div>
+            <h3>Global Auto-Type</h3>
+            <p>KeePass-style <code>Ctrl+Alt+A</code> types logins &amp; TOTP into any Windows app with optional two-channel obfuscation.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon emerald" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            </div>
+            <h3>Health Audit &amp; HIBP</h3>
+            <p>Offline strength &amp; reuse scanner, local HIBP SHA-1 binary search, and encrypted security access log.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon amber" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"/></svg>
+            </div>
+            <h3>Password Generator</h3>
+            <p>Cryptographic CSPRNG random passwords, EFF diceware passphrases, and offline username generation.</p>
+          </article>
+
+          <article class="module-card">
+            <div class="module-icon indigo" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            </div>
+            <h3>Backups &amp; CSV Shredder</h3>
+            <p>Full encrypted <code>.ivbackup</code> bundles plus Chrome, Edge, Bitwarden &amp; KeePass importers with plaintext CSV shredding.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Security & Zero-Network Architecture -->
+    <section id="architecture">
+      <div class="container">
+        <div class="arch-box">
+          <div style="text-align: center; max-width: 720px; margin: 0 auto;">
+            <span class="eyebrow">Verifiable Zero-Network Architecture</span>
+            <h2 style="margin: 0 0 10px; font-size: clamp(1.65rem, 3.2vw, 2.3rem); letter-spacing: -0.03em;">Don't Trust "Offline"—Verify It in Rust</h2>
+            <p style="margin: 0; color: var(--text-muted);">
+              KeyAnvil compiles with <strong>zero HTTP client crates</strong> and a local-only WebView2 Content Security Policy. Block <code>keyanvil.exe</code> in Windows Defender Firewall and every feature keeps working identically.
             </p>
-            <ul class="security-list">
-              <li><span class="check">✓</span><span><strong>Zero-knowledge local vaults</strong> with Master Password + optional Keyfile + Vault 2FA.</span></li>
-              <li><span class="check">✓</span><span><strong>Per-item re-prompt protection</strong> enforced in Rust with a 15-second clearance window.</span></li>
-              <li><span class="check">✓</span><span><strong>Open-source Rust &amp; React codebase</strong> inspectable and buildable from source on GitHub.</span></li>
-            </ul>
-            <div style="margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px;">
-              <a class="btn btn-secondary btn-sm" href="security.html">Read Full Security Architecture →</a>
-              <a class="btn btn-secondary btn-sm" href="comparison.html">Compare vs. KeePassXC &amp; Bitwarden</a>
+          </div>
+
+          <div class="flow-steps">
+            <div class="flow-step">
+              <span class="flow-num">STAGE 01 · KEY DERIVATION</span>
+              <h3>Master Password + Optional Keyfile</h3>
+              <p>Derived locally with <code>Argon2id</code> (64 MiB, t=3, p=4) and random 256-bit salts, then domain-separated via <code>HKDF-SHA256</code> into isolated vault, media, attachment, and backup keys.</p>
+            </div>
+            <div class="flow-step">
+              <span class="flow-num">STAGE 02 · AUTHENTICATED STORAGE</span>
+              <h3>AES-256-GCM + Header AAD</h3>
+              <p>Every vault, media chunk, and attachment binds canonical metadata as Additional Authenticated Data. Secrets in RAM are wrapped in <code>zeroize</code> + <code>secrecy</code> and scrubbed on lock or drop.</p>
+            </div>
+            <div class="flow-step">
+              <span class="flow-num">STAGE 03 · ZERO-PORT BRIDGE</span>
+              <h3>Owner-Scoped Named Pipes</h3>
+              <p>Browser autofill uses Windows Native Messaging over owner-scoped Named Pipes (no localhost TCP ports) with 6-digit visual pairing, AES-GCM envelopes, and replay protection.</p>
             </div>
           </div>
 
-          <div class="spec-table" aria-label="Cryptographic specifications">
-            <div class="spec-row"><span>Key Derivation</span><code>Argon2id (64 MiB, t=3, p=4)</code></div>
-            <div class="spec-row"><span>Symmetric Cipher</span><code>AES-256-GCM + AAD</code></div>
-            <div class="spec-row"><span>Subkey Derivation</span><code>HKDF-SHA256</code></div>
-            <div class="spec-row"><span>Memory Scrubbing</span><code>zeroize + secrecy</code></div>
-            <div class="spec-row"><span>Browser Bridge</span><code>Windows Named Pipes + AES-GCM</code></div>
-            <div class="spec-row"><span>Fast Unlock</span><code>Windows Hello + DPAPI</code></div>
-            <div class="spec-row"><span>Backup Format</span><code>Chunked .ivbackup v2 + SHA-256</code></div>
+          <div class="arch-grid">
+            <div>
+              <h3 style="margin: 0 0 12px; font-size: 1.15rem;">Built for Independent Inspection</h3>
+              <ul class="check-list" style="margin-bottom: 20px;">
+                <li><span class="check-icon">✓</span><span><strong>Zero telemetry &amp; zero cloud servers:</strong> Inspect <code>src-tauri/Cargo.toml</code>—only <code>tokio</code> <code>sync</code> is enabled, with no network crates.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Build Provenance Attestations:</strong> Releases from v1.2.1+ include GitHub cryptographic attestations verifiable via <code>gh attestation verify</code>.</span></li>
+                <li><span class="check-icon">✓</span><span><strong>Transparent Audit Status:</strong> KeyAnvil is an independent open-source project and has not undergone a formal third-party audit yet. Build from source anytime.</span></li>
+              </ul>
+              <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+                <a class="btn btn-secondary btn-sm" href="security.html">Read Full Security Architecture →</a>
+                <a class="btn btn-secondary btn-sm" href="https://github.com/aneeq814/IronVault-Password-Manager/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">View SECURITY.md</a>
+              </div>
+            </div>
+
+            <div class="spec-table" aria-label="Cryptographic specifications">
+              <div class="spec-row"><span>Key Derivation</span><code>Argon2id (64 MiB, t=3, p=4)</code></div>
+              <div class="spec-row"><span>Symmetric Cipher</span><code>AES-256-GCM + Canonical AAD</code></div>
+              <div class="spec-row"><span>Subkey Separation</span><code>HKDF-SHA256</code></div>
+              <div class="spec-row"><span>Memory Scrubbing</span><code>zeroize + secrecy</code></div>
+              <div class="spec-row"><span>Browser IPC</span><code>Named Pipes + AES-256-GCM</code></div>
+              <div class="spec-row"><span>OS Fast Unlock</span><code>Windows Hello + DPAPI</code></div>
+              <div class="spec-row"><span>Backup Bundle</span><code>Chunked .ivbackup v2 + SHA-256</code></div>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Download -->
+    <!-- Free Forever Banner -->
+    <section style="padding-top: 12px;">
+      <div class="container">
+        <div class="free-banner">
+          <div>
+            <span class="eyebrow" style="color: var(--emerald);">MIT Open Source · No Paywalls</span>
+            <div class="free-price">$0 <span>forever · no account required</span></div>
+            <p style="margin: 0 0 20px; color: var(--text-muted); max-width: 520px;">
+              Other password managers lock browser autofill, 2FA codes, or more than 10 items behind monthly subscriptions. KeyAnvil gives you every feature unrestricted, offline, and open source.
+            </p>
+            <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+              <a class="btn btn-primary" href="#download">Download KeyAnvil Free</a>
+              <a class="btn btn-secondary" href="comparison.html">Compare vs. KeePassXC &amp; Bitwarden</a>
+            </div>
+          </div>
+
+          <div class="free-metrics">
+            <div class="metric-box">
+              <strong>Unlimited Items</strong>
+              <span>Logins, cards, IDs, notes &amp; keys</span>
+            </div>
+            <div class="metric-box">
+              <strong>Unlimited 2FA</strong>
+              <span>Live TOTP &amp; offline QR scanner</span>
+            </div>
+            <div class="metric-box">
+              <strong>Unlimited Media</strong>
+              <span>Encrypted photos, videos &amp; PDFs</span>
+            </div>
+            <div class="metric-box">
+              <strong>Free Autofill</strong>
+              <span>Browser extension + Global Auto-Type</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download Section -->
     <section id="download">
       <div class="container">
         <div class="section-head">
           <span class="eyebrow">Download v1.2.1</span>
           <h2>Get KeyAnvil for Windows</h2>
-          <p>Free and open-source under the MIT License. Hosted directly on GitHub Releases by <strong>aneeq814</strong>.</p>
+          <p>Lightweight ~2.16 MB native Rust &amp; Tauri installer. Built directly on GitHub Actions with SHA-256 checksums and provenance attestations.</p>
         </div>
 
         <div class="download-grid">
@@ -1140,10 +1775,10 @@
           </div>
         </div>
 
-        <div class="checksum-box">
+        <div class="cmd-box">
           <div>
-            <div class="checksum-label">Verify Release Integrity &amp; Build Provenance (v1.2.1)</div>
-            <div class="checksum-hash" id="sha256">gh attestation verify KeyAnvil_1.2.1_x64-setup.exe --owner aneeq814</div>
+            <div class="cmd-label">Verify Release Integrity &amp; Build Provenance (v1.2.1)</div>
+            <div class="cmd-value" id="sha256">gh attestation verify KeyAnvil_1.2.1_x64-setup.exe --owner aneeq814</div>
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
             <a class="btn btn-secondary btn-sm" href="https://github.com/aneeq814/IronVault-Password-Manager/releases/download/v1.2.1/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
@@ -1151,16 +1786,16 @@
           </div>
         </div>
 
-        <div class="checksum-box" style="margin-top: 12px;">
+        <div class="cmd-box">
           <div>
-            <div class="checksum-label">Install via Scoop (PowerShell)</div>
-            <div class="checksum-hash" id="scoop-cmd" style="color: var(--cyan);">scoop install https://raw.githubusercontent.com/aneeq814/IronVault-Password-Manager/main/packaging/scoop/keyanvil.json</div>
+            <div class="cmd-label">Install via Scoop (PowerShell)</div>
+            <div class="cmd-value" id="scoop-cmd" style="color: var(--cyan);">scoop install https://raw.githubusercontent.com/aneeq814/IronVault-Password-Manager/main/packaging/scoop/keyanvil.json</div>
           </div>
           <button class="btn btn-secondary btn-sm" id="copy-scoop" type="button">Copy Command</button>
         </div>
 
         <div class="notice">
-          <strong>Windows SmartScreen Notice:</strong> Because this independent open-source installer is not yet signed with a commercial Authenticode certificate, Windows may show <em>"Windows protected your PC"</em> on first run. Verify the SHA-256 hash above (or build from source via <code>npm run tauri build</code>), then choose <strong>More info → Run anyway</strong>.
+          <strong>Windows SmartScreen Notice:</strong> Because this independent open-source installer is not yet signed with a commercial Authenticode certificate, Windows may show <em>"Windows protected your PC"</em> on first run. Verify the SHA-256 hash or GitHub provenance attestation above (or build from source via <code>npm run tauri build</code>), then choose <strong>More info → Run anyway</strong>.
         </div>
       </div>
     </section>
@@ -1171,18 +1806,18 @@
         <div class="section-head">
           <span class="eyebrow">Guides &amp; Documentation</span>
           <h2>Explore KeyAnvil in Depth</h2>
-          <p>Compare alternatives, verify our offline architecture, or migrate from Chrome, Bitwarden, and KeePass in minutes.</p>
+          <p>Compare alternatives honestly, verify our cryptographic architecture, or migrate from Chrome, Bitwarden, and KeePass in minutes.</p>
         </div>
-        <div class="features-grid">
-          <a class="card" href="comparison.html" style="display: block;">
+        <div class="guides-grid">
+          <a class="guide-card" href="comparison.html">
             <h3>KeyAnvil vs. KeePassXC vs. Bitwarden →</h3>
-            <p>A fair feature and trade-off comparison across offline guarantees, Windows hardening, TOTP QR scanning, media vaults, and cross-platform sync.</p>
+            <p>Fair feature and trade-off comparison across offline guarantees, Windows hardening, TOTP QR scanning, media vaults, and cross-platform sync.</p>
           </a>
-          <a class="card" href="security.html" style="display: block;">
+          <a class="guide-card" href="security.html">
             <h3>Security Architecture &amp; Verification →</h3>
             <p>Deep dive into Argon2id, AES-256-GCM AAD, zero HTTP crates, Win32 screen-capture shielding, and owner-scoped Named Pipes.</p>
           </a>
-          <a class="card" href="migration-guide.html" style="display: block;">
+          <a class="guide-card" href="migration-guide.html">
             <h3>Offline Migration Guide →</h3>
             <p>Step-by-step walkthrough for importing Chrome/Edge CSV, Bitwarden JSON, KeePass CSV, Google Authenticator QR codes, and pairing the browser extension.</p>
           </a>
@@ -1191,7 +1826,7 @@
     </section>
 
     <!-- FAQ -->
-    <section id="faq">
+    <section id="faq" style="padding-top: 12px;">
       <div class="container">
         <div class="section-head">
           <span class="eyebrow">FAQ</span>
@@ -1210,6 +1845,11 @@
           </details>
 
           <details>
+            <summary>Is KeyAnvil free, or are there item limits?</summary>
+            <p>KeyAnvil is 100% free forever under the MIT License with zero paywalls—unlimited logins, 2FA authenticator codes, encrypted photos &amp; videos, attachments, and offline browser autofill.</p>
+          </details>
+
+          <details>
             <summary>What happens if I forget my Master Password?</summary>
             <p>Because KeyAnvil is strictly local and zero-knowledge, forgotten master passwords (or lost keyfiles) cannot be recovered. Always keep regular encrypted <code>.ivbackup</code> backups in a safe location.</p>
           </details>
@@ -1217,6 +1857,11 @@
           <details>
             <summary>Can I import passwords from Chrome, Edge, Bitwarden, or KeePass?</summary>
             <p>Yes. KeyAnvil includes built-in offline importers for Chrome/Edge CSV (with preview &amp; duplicate resolution), Bitwarden JSON/CSV, and KeePass CSV, plus optional post-import plaintext CSV shredding.</p>
+          </details>
+
+          <details>
+            <summary>How does the browser extension work without internet or open ports?</summary>
+            <p>The Chrome, Edge, Brave, and Firefox MV3 extension uses Windows Native Messaging bridged to an owner-scoped Windows Named Pipe inside <code>keyanvil.exe</code>, authenticated via 6-digit visual pairing and AES-256-GCM envelopes.</p>
           </details>
         </div>
       </div>
@@ -1241,75 +1886,137 @@
     </div>
   </footer>
 
-  <!-- Lightbox Modal -->
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Enlarged screenshot">
-    <img id="lightbox-img" src="" alt="Enlarged KeyAnvil screenshot" />
+  <!-- Fullscreen Gallery Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Enlarged KeyAnvil screenshot">
+    <div class="lightbox-top">
+      <span id="lb-caption" style="color: var(--text); font-weight: 600;">Vault Dashboard &amp; Item Inspector</span>
+      <div class="lb-nav">
+        <button class="btn btn-secondary btn-sm" id="lb-prev" type="button">← Prev</button>
+        <button class="btn btn-secondary btn-sm" id="lb-next" type="button">Next →</button>
+        <button class="btn btn-secondary btn-sm" id="lb-close" type="button">Close (Esc)</button>
+      </div>
+    </div>
+    <div class="lightbox-img-wrap">
+      <img id="lightbox-img" src="" alt="Enlarged KeyAnvil screenshot" />
+    </div>
   </div>
 
   <script>
     (function () {
-      const tabs = document.querySelectorAll('.tab-btn');
-      const img = document.getElementById('showcase-img');
-      const title = document.getElementById('showcase-title');
-      const desc = document.getElementById('showcase-desc');
-      const zoomWrap = document.getElementById('showcase-zoom');
+      const slides = [
+        {
+          src: 'screenshots/vault-dashboard.png',
+          title: 'Vault Dashboard & Item Inspector',
+          desc: '<strong>Vault Dashboard:</strong> Manage logins, payment cards, identities, SSH/recovery keys, live 2FA codes, custom fields, and encrypted attachments with instant search.'
+        },
+        {
+          src: 'screenshots/authenticator.png',
+          title: 'Live TOTP Authenticator & Offline QR Scanner',
+          desc: '<strong>TOTP Authenticator:</strong> Synchronized 30-second countdown rings with 100% offline screen capture, clipboard paste (Win+Shift+S), and Google Authenticator bulk QR import.'
+        },
+        {
+          src: 'screenshots/media-vault.png',
+          title: 'Encrypted Photos & Videos Vault',
+          desc: '<strong>Encrypted Media Vault:</strong> Chunked AES-256-GCM photo & video gallery (.ivblob/.ivthumb) with in-memory HTTP Range video streaming and zero plaintext temp files.'
+        },
+        {
+          src: 'screenshots/health-audit.png',
+          title: 'Offline Vault Health Audit & Encrypted Access Log',
+          desc: '<strong>Health Audit & Logs:</strong> Detect weak, reused, or stale credentials, run offline HIBP SHA-1 binary search, and review encrypted security logs locally.'
+        },
+        {
+          src: 'screenshots/unlock-screen.png',
+          title: 'Hardened Multi-Factor Unlock Screen',
+          desc: '<strong>Hardened Unlock:</strong> Master Password, optional Keyfile, Vault 2FA, Quick PIN, rate limiting, and opt-in Windows Hello fast unlock behind a screen-capture shield.'
+        }
+      ];
+
+      let currentTour = 0;
+      let currentLb = 0;
+
+      const tabs = document.querySelectorAll('.tour-tab');
+      const tourImg = document.getElementById('tour-img');
+      const tourTitle = document.getElementById('tour-title');
+      const tourDesc = document.getElementById('tour-desc');
+      const tourZoom = document.getElementById('tour-zoom');
+      const tourPrev = document.getElementById('tour-prev');
+      const tourNext = document.getElementById('tour-next');
+
       const lightbox = document.getElementById('lightbox');
-      const lightboxImg = document.getElementById('lightbox-img');
-      const copyBtn = document.getElementById('copy-sha');
-      const shaText = document.getElementById('sha256');
-      const copyScoopBtn = document.getElementById('copy-scoop');
-      const scoopText = document.getElementById('scoop-cmd');
+      const lbImg = document.getElementById('lightbox-img');
+      const lbCaption = document.getElementById('lb-caption');
+      const lbPrev = document.getElementById('lb-prev');
+      const lbNext = document.getElementById('lb-next');
+      const lbClose = document.getElementById('lb-close');
+
+      function setTour(idx) {
+        currentTour = (idx + slides.length) % slides.length;
+        const s = slides[currentTour];
+        tabs.forEach((t, i) => {
+          const active = i === currentTour;
+          t.classList.toggle('active', active);
+          t.setAttribute('aria-selected', String(active));
+        });
+        tourImg.src = s.src;
+        tourImg.alt = 'KeyAnvil — ' + s.title;
+        tourTitle.textContent = s.title;
+        tourDesc.innerHTML = s.desc;
+        tourZoom.dataset.lightboxIndex = String(currentTour);
+      }
+
+      function openLightbox(idx) {
+        currentLb = (idx + slides.length) % slides.length;
+        const s = slides[currentLb];
+        lbImg.src = s.src;
+        lbImg.alt = 'KeyAnvil — ' + s.title;
+        lbCaption.textContent = (currentLb + 1) + ' / ' + slides.length + ' · ' + s.title;
+        lightbox.classList.add('open');
+      }
+
+      function closeLightbox() {
+        lightbox.classList.remove('open');
+      }
 
       tabs.forEach((btn) => {
-        btn.addEventListener('click', () => {
-          tabs.forEach((b) => {
-            b.classList.remove('active');
-            b.setAttribute('aria-selected', 'false');
-          });
-          btn.classList.add('active');
-          btn.setAttribute('aria-selected', 'true');
-          img.src = btn.dataset.img;
-          img.alt = 'KeyAnvil Password Manager — ' + btn.dataset.title;
-          title.textContent = btn.dataset.title;
-          desc.textContent = btn.dataset.desc;
-        });
+        btn.addEventListener('click', () => setTour(Number(btn.dataset.index)));
       });
 
-      zoomWrap.addEventListener('click', () => {
-        lightboxImg.src = img.src;
-        lightboxImg.alt = img.alt;
-        lightbox.classList.add('open');
+      tourPrev.addEventListener('click', () => setTour(currentTour - 1));
+      tourNext.addEventListener('click', () => setTour(currentTour + 1));
+
+      document.querySelectorAll('[data-lightbox-index]').forEach((el) => {
+        el.addEventListener('click', () => openLightbox(Number(el.dataset.lightboxIndex)));
       });
 
-      lightbox.addEventListener('click', () => {
-        lightbox.classList.remove('open');
-      });
+      lbPrev.addEventListener('click', (e) => { e.stopPropagation(); openLightbox(currentLb - 1); });
+      lbNext.addEventListener('click', (e) => { e.stopPropagation(); openLightbox(currentLb + 1); });
+      lbClose.addEventListener('click', closeLightbox);
+      lightbox.addEventListener('click', (e) => { if (e.target === lightbox) closeLightbox(); });
 
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') lightbox.classList.remove('open');
+        if (!lightbox.classList.contains('open')) return;
+        if (e.key === 'Escape') closeLightbox();
+        if (e.key === 'ArrowLeft') openLightbox(currentLb - 1);
+        if (e.key === 'ArrowRight') openLightbox(currentLb + 1);
       });
 
-      copyBtn.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(shaText.textContent.trim());
-          copyBtn.textContent = 'Copied!';
-          setTimeout(() => { copyBtn.textContent = 'Copy Verify Cmd'; }, 1800);
-        } catch {
-          copyBtn.textContent = 'Select & Copy';
-        }
-      });
-
-      if (copyScoopBtn && scoopText) {
-        copyScoopBtn.addEventListener('click', async () => {
+      function wireCopy(btnId, textId, defaultLabel) {
+        const btn = document.getElementById(btnId);
+        const el = document.getElementById(textId);
+        if (!btn || !el) return;
+        btn.addEventListener('click', async () => {
           try {
-            await navigator.clipboard.writeText(scoopText.textContent.trim());
-            copyScoopBtn.textContent = 'Copied!';
-            setTimeout(() => { copyScoopBtn.textContent = 'Copy Command'; }, 1800);
+            await navigator.clipboard.writeText(el.textContent.trim());
+            btn.textContent = 'Copied!';
+            setTimeout(() => { btn.textContent = defaultLabel; }, 1800);
           } catch {
-            copyScoopBtn.textContent = 'Select & Copy';
+            btn.textContent = 'Select & Copy';
           }
         });
       }
+
+      wireCopy('copy-sha', 'sha256', 'Copy Verify Cmd');
+      wireCopy('copy-scoop', 'scoop-cmd', 'Copy Command');
     })();
   </script>
 </body>
