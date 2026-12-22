@@ -1,7 +1,7 @@
 [package]
-name = "ironvault"
+name = "keyanvil"
 version = "1.2.0"
-description = "Personal Hardened Offline Windows Password Manager"
+description = "KeyAnvil — Hardened 100% Offline Windows Password Manager"
 authors = ["Muhammad Aneeq Khan"]
 edition = "2021"
 

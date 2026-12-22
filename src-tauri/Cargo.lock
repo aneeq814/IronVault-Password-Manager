@@ -1821,43 +1821,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
-name = "ironvault"
-version = "1.2.0"
-dependencies = [
- "aes-gcm",
- "argon2",
- "base32",
- "base64 0.22.1",
- "chrono",
- "csv",
- "flate2",
- "hkdf",
- "image",
- "percent-encoding",
- "qrcode",
- "rand",
- "rqrr",
- "secrecy",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.10.9",
- "subtle",
- "tar",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "thiserror 2.0.21",
- "tokio",
- "totp-rs",
- "url",
- "uuid",
- "windows 0.58.0",
- "zeroize",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1961,6 +1924,43 @@ checksum = "72c22d99362c7aac7d77efab6b49c2181674b165d7e6e7c755b3432ded64bf51"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "keyanvil"
+version = "1.2.0"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "base32",
+ "base64 0.22.1",
+ "chrono",
+ "csv",
+ "flate2",
+ "hkdf",
+ "image",
+ "percent-encoding",
+ "qrcode",
+ "rand",
+ "rqrr",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "subtle",
+ "tar",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "thiserror 2.0.21",
+ "tokio",
+ "totp-rs",
+ "url",
+ "uuid",
+ "windows 0.58.0",
+ "zeroize",
 ]
 
 [[package]]
